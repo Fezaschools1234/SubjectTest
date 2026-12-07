@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+feza_exams.db
+.env
