@@ -1,5 +1,6 @@
 import os
 import json
+import time
 from io import BytesIO
 from datetime import datetime
 from functools import wraps
@@ -260,17 +261,32 @@ def generate_questions_with_ai(notes: str, subject: str, level: str, count: int,
         f"TEACHER NOTES / SOURCE MATERIAL:\n{notes}"
     )
 
-    response = ai_client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": GeneratedExamPaper.model_json_schema(),
-            "temperature": 0.75 if variant_seed else 0.4,
-        },
-    )
-    parsed = GeneratedExamPaper.model_validate_json(response.text)
-    return [q.model_dump() for q in parsed.questions[:count]]
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    last_error = None
+
+    for model_name in models_to_try:
+        for attempt in range(3):
+            try:
+                response = ai_client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={
+                        "response_mime_type": "application/json",
+                        "response_schema": GeneratedExamPaper.model_json_schema(),
+                        "temperature": 0.75 if variant_seed else 0.4,
+                    },
+                )
+                parsed = GeneratedExamPaper.model_validate_json(response.text)
+                return [q.model_dump() for q in parsed.questions[:count]]
+            except Exception as exc:
+                last_error = exc
+                err_str = str(exc)
+                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                    time.sleep(2 ** attempt)
+                    continue
+                raise
+
+    raise last_error
 
 
 @app.route("/")
