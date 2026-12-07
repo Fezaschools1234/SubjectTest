@@ -98,6 +98,12 @@ def parse_teacher_subjects(raw_value: str) -> list[str]:
     return subjects
 
 
+def calc_percentage(score, total_marks) -> float:
+    if not total_marks or int(total_marks) <= 0:
+        return 0.0
+    return round((float(score) / float(total_marks)) * 100.0, 1)
+
+
 def get_db():
     if USE_POSTGRES:
         return psycopg2.connect(DATABASE_URL)
@@ -140,6 +146,7 @@ def init_db():
                         full_name TEXT NOT NULL,
                         email TEXT UNIQUE NOT NULL,
                         password_hash TEXT NOT NULL,
+                        plain_password TEXT DEFAULT '',
                         role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
                         school_campus TEXT DEFAULT 'FEZA GIRLS''',
                         subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE',
@@ -165,6 +172,13 @@ def init_db():
                         questions_json TEXT NOT NULL,
                         UNIQUE(exam_id, student_id)
                     );
+                    CREATE TABLE IF NOT EXISTS exam_sessions (
+                        id SERIAL PRIMARY KEY,
+                        exam_id INTEGER NOT NULL REFERENCES exams(id),
+                        student_id INTEGER NOT NULL REFERENCES users(id),
+                        started_at_ts BIGINT NOT NULL,
+                        UNIQUE(exam_id, student_id)
+                    );
                     CREATE TABLE IF NOT EXISTS submissions (
                         id SERIAL PRIMARY KEY,
                         exam_id INTEGER NOT NULL REFERENCES exams(id),
@@ -177,6 +191,7 @@ def init_db():
                     );
                 """)
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS class_levels TEXT DEFAULT 'FORM SIX'")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plain_password TEXT DEFAULT ''")
         else:
             cur = conn.cursor()
             cur.executescript("""
@@ -185,6 +200,7 @@ def init_db():
                     full_name TEXT NOT NULL,
                     email TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
+                    plain_password TEXT DEFAULT '',
                     role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
                     school_campus TEXT DEFAULT 'FEZA GIRLS''',
                     subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE',
@@ -213,6 +229,15 @@ def init_db():
                     FOREIGN KEY (exam_id) REFERENCES exams(id),
                     FOREIGN KEY (student_id) REFERENCES users(id)
                 );
+                CREATE TABLE IF NOT EXISTS exam_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    exam_id INTEGER NOT NULL,
+                    student_id INTEGER NOT NULL,
+                    started_at_ts INTEGER NOT NULL,
+                    UNIQUE(exam_id, student_id),
+                    FOREIGN KEY (exam_id) REFERENCES exams(id),
+                    FOREIGN KEY (student_id) REFERENCES users(id)
+                );
                 CREATE TABLE IF NOT EXISTS submissions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     exam_id INTEGER NOT NULL,
@@ -229,6 +254,8 @@ def init_db():
             cols = [row[1] for row in cur.execute("PRAGMA table_info(users)").fetchall()]
             if "class_levels" not in cols:
                 cur.execute("ALTER TABLE users ADD COLUMN class_levels TEXT DEFAULT 'FORM SIX'")
+            if "plain_password" not in cols:
+                cur.execute("ALTER TABLE users ADD COLUMN plain_password TEXT DEFAULT ''")
         conn.commit()
     finally:
         conn.close()
@@ -400,13 +427,15 @@ def register():
                 return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
             class_levels_value = student_class
 
+        stored_plain = password if role == "student" else ""
+
         conn = get_db()
         try:
             execute_sql(
                 conn,
-                """INSERT INTO users (full_name, email, password_hash, role, school_campus, subject_or_class, class_levels)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (full_name, email, generate_password_hash(password), role, school_campus, subject_value, class_levels_value),
+                """INSERT INTO users (full_name, email, password_hash, plain_password, role, school_campus, subject_or_class, class_levels)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (full_name, email, generate_password_hash(password), stored_plain, role, school_campus, subject_value, class_levels_value),
             )
             conn.commit()
             flash("Account created successfully! Please log in.", "success")
@@ -428,6 +457,10 @@ def login():
         conn = get_db()
         try:
             user = query_one(conn, "SELECT * FROM users WHERE email = ?", (email,))
+            if user and check_password_hash(user["password_hash"], password):
+                if user["role"] == "student" and not (user["plain_password"] if "plain_password" in user.keys() else ""):
+                    execute_sql(conn, "UPDATE users SET plain_password = ? WHERE id = ?", (password, user["id"]))
+                    conn.commit()
         finally:
             conn.close()
 
@@ -441,6 +474,73 @@ def login():
             return redirect(url_for("index"))
         flash("Invalid email or password.", "error")
     return render_template("auth.html", mode="login", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        new_password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+
+        if not email or not new_password:
+            flash("Please enter your email address and a new password.", "error")
+            return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+        if new_password != confirm_password:
+            flash("New password and confirmation do not match.", "error")
+            return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+        conn = get_db()
+        try:
+            user = query_one(conn, "SELECT id, role FROM users WHERE email = ?", (email,))
+            if not user:
+                flash("No account found with that email address.", "error")
+                return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+            stored_plain = new_password if user["role"] == "student" else ""
+            execute_sql(
+                conn,
+                "UPDATE users SET password_hash = ?, plain_password = ? WHERE id = ?",
+                (generate_password_hash(new_password), stored_plain, user["id"]),
+            )
+            conn.commit()
+            flash("Password reset successfully! You can now log in with your new password.", "success")
+            return redirect(url_for("login"))
+        finally:
+            conn.close()
+
+    return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+
+@app.route("/teacher/reset-student-password", methods=["POST"])
+@login_required(role="teacher")
+def teacher_reset_student_password():
+    student_id = request.form.get("student_id", "").strip()
+    new_password = request.form.get("new_password", "").strip()
+
+    if not student_id or not new_password:
+        flash("Please select a student and enter a new password.", "error")
+        return redirect(url_for("teacher_dashboard"))
+
+    conn = get_db()
+    try:
+        student = query_one(conn, "SELECT id, full_name, role FROM users WHERE id = ? AND role = 'student'", (int(student_id),))
+        if not student:
+            flash("Student account not found.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        execute_sql(
+            conn,
+            "UPDATE users SET password_hash = ?, plain_password = ? WHERE id = ?",
+            (generate_password_hash(new_password), new_password, student["id"]),
+        )
+        conn.commit()
+        flash(f"Password updated for student {student['full_name']}.", "success")
+    finally:
+        conn.close()
+
+    return redirect(url_for("teacher_dashboard"))
 
 
 @app.route("/logout")
@@ -539,7 +639,7 @@ def teacher_dashboard():
         exams = query_all(
             conn, "SELECT * FROM exams WHERE teacher_id = ? ORDER BY id DESC", (session["user_id"],)
         )
-        results = query_all(
+        raw_results = query_all(
             conn,
             """SELECT s.*, u.full_name AS student_name, u.school_campus, u.class_levels AS student_class,
                       e.title AS exam_title, e.subject, e.level AS exam_level
@@ -550,6 +650,19 @@ def teacher_dashboard():
                ORDER BY s.submitted_at DESC""",
             (session["user_id"],),
         )
+        results = []
+        for r in raw_results:
+            item = dict(r)
+            item["percentage"] = calc_percentage(r["score"], r["total_marks"])
+            results.append(item)
+
+        students = query_all(
+            conn,
+            """SELECT id, full_name, email, plain_password, school_campus, class_levels
+               FROM users
+               WHERE role = 'student'
+               ORDER BY full_name ASC""",
+        )
     finally:
         conn.close()
 
@@ -557,6 +670,7 @@ def teacher_dashboard():
         "teacher_dashboard.html",
         exams=exams,
         results=results,
+        students=students,
         class_levels=available_levels,
         all_class_levels=CLASS_LEVELS,
         subjects=teacher_subjects,
@@ -586,10 +700,16 @@ def student_dashboard():
                ORDER BY e.id DESC""",
             (session["user_id"],),
         )
-        level_exams = [
-            e for e in all_exams
-            if student_class_norm and normalize_level(e["level"]) == student_class_norm
-        ]
+        level_exams = []
+        for e in all_exams:
+            if student_class_norm and normalize_level(e["level"]) == student_class_norm:
+                row = dict(e)
+                if e["my_score"] is not None:
+                    row["my_percentage"] = calc_percentage(e["my_score"], e["my_total"])
+                else:
+                    row["my_percentage"] = None
+                level_exams.append(row)
+
         unattempted_exams = [e for e in level_exams if e["my_score"] is None]
         attempted_exams = [e for e in level_exams if e["my_score"] is not None]
 
@@ -671,17 +791,28 @@ def take_exam(exam_id):
                 )
                 conn.commit()
 
-        start_map = session.get("exam_start_times", {})
-        exam_key = str(exam_id)
         now_ts = int(datetime.now(timezone.utc).timestamp())
-
-        if not existing_sub:
-            if exam_key not in start_map:
-                start_map[exam_key] = now_ts
-                session["exam_start_times"] = start_map
-
-        started_at_ts = start_map.get(exam_key, now_ts)
         duration_seconds = int(exam["duration_minutes"]) * 60
+
+        exam_sess = query_one(
+            conn,
+            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        if not existing_sub and not exam_sess:
+            execute_sql(
+                conn,
+                "INSERT INTO exam_sessions (exam_id, student_id, started_at_ts) VALUES (?, ?, ?)",
+                (exam_id, session["user_id"], now_ts),
+            )
+            conn.commit()
+            started_at_ts = now_ts
+        elif exam_sess:
+            started_at_ts = int(exam_sess["started_at_ts"])
+        else:
+            started_at_ts = now_ts
+
         remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
 
         if request.method == "POST" and not existing_sub:
@@ -695,6 +826,7 @@ def take_exam(exam_id):
                     score += 1
 
             total_marks = len(questions)
+            pct = calc_percentage(score, total_marks)
             execute_sql(
                 conn,
                 """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
@@ -708,9 +840,12 @@ def take_exam(exam_id):
                     datetime.now().strftime("%d %B, %Y %H:%M"),
                 ),
             )
+            execute_sql(
+                conn,
+                "DELETE FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
             conn.commit()
-            start_map.pop(exam_key, None)
-            session["exam_start_times"] = start_map
 
             existing_sub = query_one(
                 conn,
@@ -718,9 +853,9 @@ def take_exam(exam_id):
                 (exam_id, session["user_id"]),
             )
             if auto_submitted:
-                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks}.", "success")
+                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks} ({pct}%).", "success")
             else:
-                flash(f"Exam submitted! You scored {score} out of {total_marks}. Marks sent to your teacher.", "success")
+                flash(f"Exam submitted! You scored {score} out of {total_marks} ({pct}%). Marks sent to your teacher.", "success")
     finally:
         conn.close()
 
