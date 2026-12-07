@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+  .exam-sheet {
+    background: #fff;
+    border: 2px solid #0f294a;
+    padding: 32px;
+    font-family: "Times New Roman", Georgia, serif;
+  }
+  .header-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 3px solid #0f294a;
+    padding-bottom: 12px;
+    margin-bottom: 16px;
+  }
+  .ics-badge {
+    border: 2px solid #0f294a;
+    padding: 8px 14px;
+    font-family: "Courier New", monospace;
+    font-weight: bold;
+    text-align: center;
+    background: #f8fafc;
+  }
+  .question-block {
+    margin-top: 20px;
+    padding-bottom: 14px;
+    border-bottom: 1px dashed #cbd5e1;
+    font-family: "Segoe UI", Arial, sans-serif;
+  }
+  .options-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 24px;
+    margin-top: 10px;
+    padding-left: 18px;
+  }
+  .option-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 400;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 4px;
+  }
+  .option-label input[type="radio"] {
+    width: auto;
+    margin: 0;
+  }
+  .correct-highlight { background: #dcfce7; font-weight: 700; color: #166534; }
+  .wrong-highlight { background: #fee2e2; color: #991b1b; }
+</style>
+
+<div class="exam-sheet">
+  <!-- Feza Schools Cover Header -->
+  <div class="header-banner">
+    <div>
+      <div style="font-size: 1.5rem; font-weight: 900; color: #0f294a; letter-spacing: 1px;">FEZA SCHOOLS</div>
+      <div style="font-size: 1.05rem; font-weight: 700;">{{ exam['title'] }}</div>
+      <div style="font-size: 0.95rem; color: #334155;">{{ exam['subject'] }}</div>
+    </div>
+    <div class="ics-badge">
+      <div>0101 1010</div>
+      <div style="font-size: 1.1rem; color: #0f294a;">&lt;/&gt; ICS</div>
+      <div style="font-size: 0.7rem;">Data &bull; Algorithms &bull; Code</div>
+    </div>
+  </div>
+
+  <!-- Summary Specification Table -->
+  <table class="formal-table">
+    <thead>
+      <tr>
+        <th>LEVEL</th>
+        <th>TIME</th>
+        <th>QUESTIONS</th>
+        <th>TOTAL MARKS</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>{{ exam['level'] }}</td>
+        <td>{{ exam['duration_minutes'] }} Minutes</td>
+        <td>{{ questions|length }} (MCQ)</td>
+        <td>{{ questions|length }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- Candidate Metadata Table -->
+  <table class="formal-table">
+    <tbody>
+      <tr>
+        <th>Full name</th>
+        <td><strong>{{ session['full_name'] }}</strong></td>
+        <th>Subject / Class</th>
+        <td>{{ exam['subject'] }}</td>
+      </tr>
+      <tr>
+        <th>School / Campus</th>
+        <td>{{ session['school_campus'] }}</td>
+        <th>Date</th>
+        <td>{{ today_date }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- Instructions Box -->
+  <div style="border: 1.5px solid #1e293b; padding: 12px 16px; background: #f8fafc; margin: 16px 0; font-family: Arial, sans-serif; font-size: 0.88rem;">
+    <strong>INSTRUCTIONS TO CANDIDATES</strong>
+    <ol style="margin: 6px 0 0 18px; padding: 0;">
+      <li>This paper contains {{ questions|length }} multiple-choice questions. Answer <strong>ALL</strong> questions.</li>
+      <li>Each question has four options (A, B, C, D). Only <strong>ONE</strong> option is correct. Each correct answer earns 1 mark; there is no negative marking.</li>
+      <li>Select your answer using the radio button next to your chosen option before clicking Submit.</li>
+    </ol>
+  </div>
+
+  {% if submission %}
+    <div class="flash success" style="font-family: Arial, sans-serif;">
+      FINAL RESULT: You scored <strong>{{ submission['score'] }} out of {{ submission['total_marks'] }}</strong>
+      ({{ ((submission['score'] / submission['total_marks']) * 100)|round(1) }}%).
+      Your marks have been recorded in {{ exam['teacher_name'] }}'s gradebook.
+    </div>
+  {% endif %}
+
+  <!-- MCQ Questions Form -->
+  <form method="POST">
+    {% set saved_answers = (submission['answers_json']|from_json) if false else {} %}
+    {% for q in questions %}
+      {% set q_idx = loop.index0 %}
+      <div class="question-block">
+        <div><strong>{{ loop.index }}.</strong> {{ q['question_text'] }}</div>
+        <div class="options-grid">
+          {% for opt_letter, opt_key in [('A', 'option_a'), ('B', 'option_b'), ('C', 'option_c'), ('D', 'option_d')] %}
+            {% set is_correct = (submission and q['correct_option'] == opt_letter) %}
+            <label class="option-label {{ 'correct-highlight' if is_correct else '' }}">
+              <input
+                type="radio"
+                name="q_{{ q_idx }}"
+                value="{{ opt_letter }}"
+                {% if submission %}disabled{% else %}required{% endif %}
+              />
+              <span><strong>{{ opt_letter }}</strong> &nbsp; {{ q[opt_key] }}</span>
+            </label>
+          {% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+
+    {% if not submission %}
+      <div style="margin-top: 24px; text-align: right;">
+        <button type="submit" class="btn">Submit Exam & Send Marks to Teacher</button>
+      </div>
+    {% endif %}
+  </form>
+
+  <div style="margin-top: 28px; border-top: 1px solid #94a3b8; padding-top: 8px; font-size: 0.8rem; color: #475569; display: flex; justify-content: space-between;">
+    <span>Feza Schools Assessment System 2026</span>
+    <span>Paper Mode: {{ "Unique Variant" if exam['distribution_mode'] == 'different' else "Standard Paper" }}</span>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2 style="margin-top:0; color:#0f294a;">Available Assessment Papers</h2>
+  <p style="color:#475569;">Candidate: <strong>{{ session['full_name'] }}</strong> &bull; Campus: <strong>{{ session['school_campus'] }}</strong></p>
+
+  {% if exams %}
+    <table class="formal-table">
+      <thead>
+        <tr>
+          <th>Paper Title</th>
+          <th>Subject</th>
+          <th>Questions / Marks</th>
+          <th>Time</th>
+          <th>Paper Type</th>
+          <th>Status / Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in exams %}
+        <tr>
+          <td><strong>{{ e['title'] }}</strong></td>
+          <td>{{ e['subject'] }}</td>
+          <td>{{ e['num_questions'] }} MCQ ({{ e['num_questions'] }} Marks)</td>
+          <td>{{ e['duration_minutes'] }} Mins</td>
+          <td>{{ "Unique Paper" if e['distribution_mode'] == 'different' else "Standard Paper" }}</td>
+          <td>
+            {% if e['my_score'] is not none %}
+              <span style="color:#166534; font-weight:700;">Completed: {{ e['my_score'] }}/{{ e['my_total'] }}</span>
+              &nbsp;|&nbsp;
+              <a href="{{ url_for('take_exam', exam_id=e['id']) }}">View Script</a>
+            {% else %}
+              <a class="btn" href="{{ url_for('take_exam', exam_id=e['id']) }}">Start Exam</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No exams have been published by your teachers yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2 style="margin-top:0; color:#0f294a;">AI Exam Paper Generator</h2>
+  <p style="color:#475569; font-size:0.92rem;">
+    Upload a PowerPoint (<strong>.pptx</strong>), Word (<strong>.docx</strong>), or PDF (<strong>.pdf</strong>) file—or type/paste notes below. Gemini AI will generate a structured 4-option MCQ paper in the Feza Schools layout.
+  </p>
+
+  <form method="POST" enctype="multipart/form-data">
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+      <div>
+        <label>Assessment Title</label>
+        <input type="text" name="title" placeholder="e.g. FORM SIX ICS MIDTERM ASSESSMENT 2026" required />
+      </div>
+      <div>
+        <label>Subject</label>
+        <input type="text" name="subject" value="Information & Computer Studies (ICS)" required />
+      </div>
+      <div>
+        <label>Level</label>
+        <input type="text" name="level" value="Secondary (A-Level)" required />
+      </div>
+      <div>
+        <label>Time Allowed (Minutes)</label>
+        <input type="number" name="duration_minutes" value="60" min="5" max="240" required />
+      </div>
+      <div>
+        <label>Number of Questions Needed</label>
+        <input type="number" name="num_questions" value="10" min="1" max="60" required />
+      </div>
+      <div>
+        <label>Student Exam Distribution Mode</label>
+        <select name="distribution_mode" required>
+          <option value="same">Same Exam Paper for All Students</option>
+          <option value="different">Different / Unique Exam Paper per Student (Anti-Cheating)</option>
+        </select>
+      </div>
+    </div>
+
+    <label>Upload Notes File (PPTX, Word DOCX, or PDF)</label>
+    <input type="file" name="notes_file" accept=".pptx,.docx,.pdf" />
+
+    <label>Additional Notes / Sample Questions (Optional if file uploaded)</label>
+    <textarea name="source_notes" rows="5" placeholder="Paste topic notes, binary conversion rules, logic gate expressions, or sample questions here..."></textarea>
+
+    <button type="submit" class="btn">Generate & Publish AI Exam Paper</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0; color:#0f294a;">Published Examinations</h2>
+  {% if exams %}
+    <table class="formal-table">
+      <thead>
+        <tr>
+          <th>Title</th>
+          <th>Subject</th>
+          <th>Questions</th>
+          <th>Mode</th>
+          <th>Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in exams %}
+        <tr>
+          <td><strong>{{ e['title'] }}</strong></td>
+          <td>{{ e['subject'] }}</td>
+          <td>{{ e['num_questions'] }} MCQ</td>
+          <td>{{ "Unique per Student" if e['distribution_mode'] == 'different' else "Same for All" }}</td>
+          <td>{{ e['created_at'] }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No exams generated yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0; color:#0f294a;">Student Marks & Results Gradebook</h2>
+  {% if results %}
+    <table class="formal-table">
+      <thead>
+        <tr>
+          <th>Candidate Full Name</th>
+          <th>School / Campus</th>
+          <th>Exam Title</th>
+          <th>Marks Obtained</th>
+          <th>Percentage</th>
+          <th>Submitted At</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in results %}
+        <tr>
+          <td><strong>{{ r['student_name'] }}</strong></td>
+          <td>{{ r['school_campus'] }}</td>
+          <td>{{ r['exam_title'] }}</td>
+          <td><strong>{{ r['score'] }} / {{ r['total_marks'] }}</strong></td>
+          <td>{{ ((r['score'] / r['total_marks']) * 100)|round(1) }}%</td>
+          <td>{{ r['submitted_at'] }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No student submissions received yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

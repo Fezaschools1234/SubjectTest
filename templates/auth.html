@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card" style="max-width: 480px; margin: 40px auto;">
+  <div style="text-align:center; border-bottom: 2px solid #0f294a; padding-bottom: 12px; margin-bottom: 18px;">
+    <div style="font-weight: 900; font-size: 1.3rem; color: #0f294a;">FEZA SCHOOLS</div>
+    <div style="font-size: 0.85rem; color: #475569;">0101 1010 &lt;/&gt; ICS &bull; ASSESSMENT PORTAL</div>
+  </div>
+
+  <h2>{{ "Create Teacher / Student Account" if mode == "register" else "Sign In to Assessment Portal" }}</h2>
+
+  <form method="POST">
+    {% if mode == "register" %}
+      <label>Account Role</label>
+      <select name="role" required>
+        <option value="student">Student</option>
+        <option value="teacher">Teacher</option>
+      </select>
+
+      <label>Full Name (as printed on exam script)</label>
+      <input type="text" name="full_name" placeholder="e.g. TWAHA SAID KITAMBAZI" required />
+
+      <label>School / Campus</label>
+      <input type="text" name="school_campus" value="FEZA GIRLS'" required />
+
+      <label>Subject Taught / Combination</label>
+      <input type="text" name="subject_or_class" value="COMPUTER SCIENCE" required />
+    {% endif %}
+
+    <label>Email Address</label>
+    <input type="email" name="email" placeholder="name@fezaschools.ac.tz" required />
+
+    <label>Password</label>
+    <input type="password" name="password" required />
+
+    <button type="submit" class="btn" style="width:100%;">
+      {{ "Create Account" if mode == "register" else "Login" }}
+    </button>
+  </form>
+
+  <p style="margin-top:16px; text-align:center; font-size:0.9rem;">
+    {% if mode == "register" %}
+      Already have an account? <a href="{{ url_for('login') }}">Login here</a>
+    {% else %}
+      New teacher or student? <a href="{{ url_for('register') }}">Create an account</a>
+    {% endif %}
+  </p>
+</div>
+{% endblock %}
