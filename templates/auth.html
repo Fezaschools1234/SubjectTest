@@ -3,13 +3,12 @@
 <div class="card" style="max-width: 480px; margin: 40px auto;">
   <div style="text-align:center; border-bottom: 2px solid #0f294a; padding-bottom: 12px; margin-bottom: 18px;">
     <div style="font-weight: 900; font-size: 1.3rem; color: #0f294a;">FEZA SCHOOLS</div>
-    <div style="font-size: 0.85rem; color: #475569;">ASSESSMENT PORTAL</div>
+    <div style="font-size: 0.85rem; color: #475569;">0101 1010 &lt;/&gt; ICS &bull; ASSESSMENT PORTAL</div>
   </div>
 
-  <h2>{{ "Create Teacher / Student Account" if mode == "register" else "Sign In to Assessment Portal" }}</h2>
-
-  <form method="POST">
-    {% if mode == "register" %}
+  {% if mode == "register" %}
+    <h2>Create Teacher / Student Account</h2>
+    <form method="POST">
       <label for="role_select">Account Role</label>
       <select id="role_select" name="role" required>
         <option value="student">Student</option>
@@ -22,7 +21,6 @@
       <label>School / Campus</label>
       <input type="text" name="school_campus" value="FEZA GIRLS'" required />
 
-      <!-- Shown ONLY when Account Role == teacher -->
       <div id="teacher_subjects_group" style="display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;">
         <label style="margin-bottom: 8px; display: block;">Teaching Subject(s) — Teachers Only (Select One or More)</label>
         <div style="display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 6px;">
@@ -35,7 +33,6 @@
         </div>
       </div>
 
-      <!-- Shown ONLY when Account Role == student -->
       <div id="student_level_group" style="margin-top: 12px;">
         <label for="student_class_select">Class Level (Select One)</label>
         <select id="student_class_select" name="student_class">
@@ -45,7 +42,6 @@
         </select>
       </div>
 
-      <!-- Shown ONLY when Account Role == teacher -->
       <div id="teacher_levels_group" style="display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;">
         <label style="margin-bottom: 8px; display: block;">Class Levels Taught (Select One or More)</label>
         <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
@@ -57,26 +53,56 @@
           {% endfor %}
         </div>
       </div>
-    {% endif %}
 
-    <label>Email Address</label>
-    <input type="email" name="email" placeholder="name@fezaschools.ac.tz" required />
+      <label>Email Address</label>
+      <input type="email" name="email" placeholder="name@fezaschools.ac.tz" required />
 
-    <label>Password</label>
-    <input type="password" name="password" required />
+      <label>Password</label>
+      <input type="password" name="password" required />
 
-    <button type="submit" class="btn" style="width:100%; margin-top: 14px;">
-      {{ "Create Account" if mode == "register" else "Login" }}
-    </button>
-  </form>
+      <button type="submit" class="btn" style="width:100%; margin-top: 14px;">Create Account</button>
+    </form>
 
-  <p style="margin-top:16px; text-align:center; font-size:0.9rem;">
-    {% if mode == "register" %}
+    <p style="margin-top:16px; text-align:center; font-size:0.9rem;">
       Already have an account? <a href="{{ url_for('login') }}">Login here</a>
-    {% else %}
+    </p>
+  {% elif mode == "reset_password" %}
+    <h2>Reset Account Password</h2>
+    <form method="POST">
+      <label>Email Address</label>
+      <input type="email" name="email" placeholder="name@fezaschools.ac.tz" required />
+
+      <label>New Password</label>
+      <input type="password" name="new_password" required />
+
+      <label>Confirm New Password</label>
+      <input type="password" name="confirm_password" required />
+
+      <button type="submit" class="btn" style="width:100%; margin-top: 14px;">Reset Password</button>
+    </form>
+
+    <p style="margin-top:16px; text-align:center; font-size:0.9rem;">
+      Remembered your password? <a href="{{ url_for('login') }}">Back to Login</a>
+    </p>
+  {% else %}
+    <h2>Sign In to Assessment Portal</h2>
+    <form method="POST">
+      <label>Email Address</label>
+      <input type="email" name="email" placeholder="name@fezaschools.ac.tz" required />
+
+      <label>Password</label>
+      <input type="password" name="password" required />
+
+      <button type="submit" class="btn" style="width:100%; margin-top: 14px;">Login</button>
+    </form>
+
+    <p style="margin-top:12px; text-align:center; font-size:0.9rem;">
+      <a href="{{ url_for('reset_password') }}">Forgot / Reset Password</a>
+    </p>
+    <p style="margin-top:8px; text-align:center; font-size:0.9rem;">
       New teacher or student? <a href="{{ url_for('register') }}">Create an account</a>
-    {% endif %}
-  </p>
+    </p>
+  {% endif %}
 </div>
 
 {% if mode == "register" %}
