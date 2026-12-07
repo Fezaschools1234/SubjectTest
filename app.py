@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 from io import BytesIO
@@ -30,6 +31,14 @@ app.secret_key = os.environ.get("SECRET_KEY", "change-this-in-production")
 
 ai_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
+CLASS_LEVELS = [
+    "FORM ONE",
+    "FORM TWO",
+    "FORM THREE",
+    "FORM FIVE",
+    "FORM SIX",
+]
+
 
 class MCQItem(BaseModel):
     question_text: str = Field(description="Clear academic multiple-choice question text.")
@@ -42,6 +51,22 @@ class MCQItem(BaseModel):
 
 class GeneratedExamPaper(BaseModel):
     questions: list[MCQItem]
+
+
+def normalize_level(value: str) -> str:
+    cleaned = re.sub(r"[-_]+", " ", (value or "").strip().upper())
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def parse_teacher_levels(raw_value: str) -> list[str]:
+    if not raw_value:
+        return []
+    parts = [normalize_level(p) for p in re.split(r"[,;]+", raw_value) if normalize_level(p)]
+    valid = []
+    for item in parts:
+        if item in CLASS_LEVELS and item not in valid:
+            valid.append(item)
+    return valid
 
 
 def get_db():
@@ -88,7 +113,7 @@ def init_db():
                         password_hash TEXT NOT NULL,
                         role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
                         school_campus TEXT DEFAULT 'SUBJECT GIRLS''',
-                        subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE'
+                        subject_or_class TEXT DEFAULT 'FORM SIX'
                     );
                     CREATE TABLE IF NOT EXISTS exams (
                         id SERIAL PRIMARY KEY,
@@ -131,7 +156,7 @@ def init_db():
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
                     school_campus TEXT DEFAULT 'SUBJECT GIRLS''',
-                    subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE'
+                    subject_or_class TEXT DEFAULT 'FORM SIX'
                 );
                 CREATE TABLE IF NOT EXISTS exams (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -304,9 +329,23 @@ def register():
         full_name = request.form.get("full_name", "").strip().upper()
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        role = request.form.get("role", "student")
+        role = request.form.get("role", "student").strip().lower()
         school_campus = request.form.get("school_campus", "SUBJECT GIRLS'").strip().upper()
-        subject_or_class = request.form.get("subject_or_class", "COMPUTER SCIENCE").strip().upper()
+
+        if role == "teacher":
+            selected_levels = [normalize_level(lvl) for lvl in request.form.getlist("teacher_levels")]
+            valid_levels = [lvl for lvl in selected_levels if lvl in CLASS_LEVELS]
+            if not valid_levels:
+                flash("Please select at least one class level you teach.", "error")
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
+            subject_or_class = ", ".join(valid_levels)
+        else:
+            role = "student"
+            student_class = normalize_level(request.form.get("student_class", request.form.get("subject_or_class", "")))
+            if student_class not in CLASS_LEVELS:
+                flash("Please select a valid class level (Form One, Form Two, Form Three, Form Five, or Form Six).", "error")
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
+            subject_or_class = student_class
 
         conn = get_db()
         try:
@@ -324,7 +363,7 @@ def register():
             flash("An account with this email already exists.", "error")
         finally:
             conn.close()
-    return render_template("auth.html", mode="register")
+    return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -347,7 +386,7 @@ def login():
             session["subject_or_class"] = user["subject_or_class"]
             return redirect(url_for("index"))
         flash("Invalid email or password.", "error")
-    return render_template("auth.html", mode="login")
+    return render_template("auth.html", mode="login", class_levels=CLASS_LEVELS)
 
 
 @app.route("/logout")
@@ -361,11 +400,22 @@ def logout():
 def teacher_dashboard():
     conn = get_db()
     try:
+        teacher_user = query_one(conn, "SELECT subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        teacher_levels = parse_teacher_levels(
+            (teacher_user["subject_or_class"] if teacher_user else "") or session.get("subject_or_class", "")
+        )
+        available_levels = teacher_levels if teacher_levels else CLASS_LEVELS
+
         if request.method == "POST":
             try:
                 title = request.form.get("title", "").strip().upper()
                 subject = request.form.get("subject", "").strip() or "Computer Science"
-                level = request.form.get("level", "").strip() or "A-Level"
+                level = normalize_level(request.form.get("level", ""))
+                if not level:
+                    level = available_levels[0]
+                if level not in CLASS_LEVELS:
+                    raise ValueError("Please select a valid class level for the exam.")
+
                 duration_minutes = int(request.form.get("duration_minutes", "60"))
                 num_questions = int(request.form.get("num_questions", "10"))
                 distribution_mode = request.form.get("distribution_mode", "same").strip().lower()
@@ -415,7 +465,7 @@ def teacher_dashboard():
                     ),
                 )
                 conn.commit()
-                flash(f"Exam '{title}' published successfully!", "success")
+                flash(f"Exam '{title}' published for {level} students only!", "success")
             except Exception as exc:
                 conn.rollback()
                 flash(f"Error creating exam: {exc}", "error")
@@ -425,7 +475,8 @@ def teacher_dashboard():
         )
         results = query_all(
             conn,
-            """SELECT s.*, u.full_name AS student_name, u.school_campus, e.title AS exam_title, e.subject
+            """SELECT s.*, u.full_name AS student_name, u.school_campus, u.subject_or_class AS student_class,
+                      e.title AS exam_title, e.subject, e.level AS exam_level
                FROM submissions s
                JOIN users u ON s.student_id = u.id
                JOIN exams e ON s.exam_id = e.id
@@ -436,7 +487,13 @@ def teacher_dashboard():
     finally:
         conn.close()
 
-    return render_template("teacher_dashboard.html", exams=exams, results=results)
+    return render_template(
+        "teacher_dashboard.html",
+        exams=exams,
+        results=results,
+        class_levels=available_levels,
+        all_class_levels=CLASS_LEVELS,
+    )
 
 
 @app.route("/student")
@@ -444,7 +501,11 @@ def teacher_dashboard():
 def student_dashboard():
     conn = get_db()
     try:
-        exams = query_all(
+        student = query_one(conn, "SELECT subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = (student["subject_or_class"] if student else "") or session.get("subject_or_class", "")
+        student_class_norm = normalize_level(student_class_raw)
+
+        all_exams = query_all(
             conn,
             """SELECT e.*, u.full_name AS teacher_name,
                       s.score AS my_score, s.total_marks AS my_total, s.submitted_at
@@ -454,9 +515,13 @@ def student_dashboard():
                ORDER BY e.id DESC""",
             (session["user_id"],),
         )
+        exams = [
+            e for e in all_exams
+            if normalize_level(e["level"]) == student_class_norm
+        ]
     finally:
         conn.close()
-    return render_template("student_dashboard.html", exams=exams)
+    return render_template("student_dashboard.html", exams=exams, student_class=student_class_norm)
 
 
 @app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
@@ -474,6 +539,12 @@ def take_exam(exam_id):
 
         if not exam:
             flash("Exam paper not found.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        student = query_one(conn, "SELECT subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        student_class_norm = normalize_level((student["subject_or_class"] if student else "") or session.get("subject_or_class", ""))
+        if normalize_level(exam["level"]) != student_class_norm:
+            flash(f"This exam is only for {exam['level']} students.", "error")
             return redirect(url_for("student_dashboard"))
 
         existing_sub = query_one(
