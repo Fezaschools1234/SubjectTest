@@ -4,7 +4,7 @@
   <h2>Teacher Dashboard — {{ session.get("full_name") }}</h2>
   <p>
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
-    <strong>Teaching Subject(s):</strong> {{ subjects | join(", ") }} |
+    <strong>Your Teaching Subject(s):</strong> {{ subjects | join(", ") }} |
     <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}
   </p>
 
@@ -12,9 +12,9 @@
     <label for="title">Assessment / Exam Title</label>
     <input type="text" id="title" name="title" placeholder="e.g. TERMINAL EXAMINATION — COMPUTER SCIENCE" required />
 
-    <label for="subject">Exam Subject (From Your Teaching Subjects)</label>
+    <label for="subject">Select Subject (Only Your Registered Teaching Subject(s))</label>
     <select id="subject" name="subject" required>
-      {% for subj in subjects or ["COMPUTER SCIENCE"] %}
+      {% for subj in subjects %}
         <option value="{{ subj }}">{{ subj.title() }}</option>
       {% endfor %}
     </select>
