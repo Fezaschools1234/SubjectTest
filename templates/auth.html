@@ -22,18 +22,15 @@
       <label>School / Campus</label>
       <input type="text" name="school_campus" value="FEZA GIRLS'" required />
 
-      <div id="teacher_subject_group" style="display: none; margin-top: 12px;">
-        <label for="teaching_subject_select">Teaching Subject</label>
-        <select id="teaching_subject_select" name="teaching_subject">
+      <div id="teacher_subjects_group" style="display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;">
+        <label style="margin-bottom: 8px; display: block;">Teaching Subject(s) (Select One or More)</label>
+        <div style="display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 6px;">
           {% for subj in subjects or ["COMPUTER SCIENCE"] %}
-            <option value="{{ subj }}">{{ subj.title() }}</option>
+            <label style="display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 0; cursor: pointer;">
+              <input type="checkbox" name="teacher_subjects" value="{{ subj }}" style="width: auto; margin: 0;" />
+              <span>{{ subj.title() }}</span>
+            </label>
           {% endfor %}
-          <option value="OTHER">Other (Type Custom Subject)</option>
-        </select>
-
-        <div id="custom_subject_box" style="display: none; margin-top: 8px;">
-          <label for="custom_subject_input">Specify Subject</label>
-          <input type="text" id="custom_subject_input" name="custom_subject" placeholder="e.g. ADDITIONAL MATHEMATICS" />
         </div>
       </div>
 
@@ -86,37 +83,23 @@
     const studentGroup = document.getElementById("student_level_group");
     const studentSelect = document.getElementById("student_class_select");
     const teacherGroup = document.getElementById("teacher_levels_group");
-    const teacherSubjectGroup = document.getElementById("teacher_subject_group");
-    const teachingSubjectSelect = document.getElementById("teaching_subject_select");
-    const customSubjectBox = document.getElementById("custom_subject_box");
+    const teacherSubjectsGroup = document.getElementById("teacher_subjects_group");
 
     function updateRoleUI() {
       if (roleSelect.value === "teacher") {
         studentGroup.style.display = "none";
         if (studentSelect) studentSelect.required = false;
         teacherGroup.style.display = "block";
-        teacherSubjectGroup.style.display = "block";
+        teacherSubjectsGroup.style.display = "block";
       } else {
         studentGroup.style.display = "block";
         if (studentSelect) studentSelect.required = true;
         teacherGroup.style.display = "none";
-        teacherSubjectGroup.style.display = "none";
+        teacherSubjectsGroup.style.display = "none";
       }
-      updateCustomSubjectUI();
-    }
-
-    function updateCustomSubjectUI() {
-      if (!teachingSubjectSelect || !customSubjectBox) return;
-      customSubjectBox.style.display =
-        roleSelect.value === "teacher" && teachingSubjectSelect.value === "OTHER"
-          ? "block"
-          : "none";
     }
 
     roleSelect.addEventListener("change", updateRoleUI);
-    if (teachingSubjectSelect) {
-      teachingSubjectSelect.addEventListener("change", updateCustomSubjectUI);
-    }
     updateRoleUI();
   })();
 </script>
