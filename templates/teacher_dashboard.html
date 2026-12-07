@@ -2,14 +2,22 @@
 {% block content %}
 <div class="card">
   <h2>Teacher Dashboard — {{ session.get("full_name") }}</h2>
-  <p><strong>School / Campus:</strong> {{ session.get("school_campus") }} | <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}</p>
+  <p>
+    <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
+    <strong>Teaching Subject:</strong> {{ default_subject }} |
+    <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}
+  </p>
 
   <form method="POST" enctype="multipart/form-data">
     <label for="title">Assessment / Exam Title</label>
     <input type="text" id="title" name="title" placeholder="e.g. TERMINAL EXAMINATION — COMPUTER SCIENCE" required />
 
-    <label for="subject">Subject</label>
-    <input type="text" id="subject" name="subject" value="{{ session.get('subject_or_class') or 'Computer Science' }}" required />
+    <label for="subject">Exam Subject</label>
+    <select id="subject" name="subject" required>
+      {% for subj in subjects or ["COMPUTER SCIENCE"] %}
+        <option value="{{ subj }}" {% if subj == default_subject %}selected{% endif %}>{{ subj.title() }}</option>
+      {% endfor %}
+    </select>
 
     <label for="level">Target Class Level (Only Students of This Level Will See It)</label>
     <select id="level" name="level" required>
@@ -49,6 +57,7 @@
           <th>Title</th>
           <th>Subject</th>
           <th>Class Level</th>
+          <th>Duration</th>
           <th>Questions</th>
           <th>Mode</th>
           <th>Created</th>
@@ -58,8 +67,9 @@
         {% for e in exams %}
           <tr>
             <td>{{ e.title }}</td>
-            <td>{{ e.subject }}</td>
+            <td><strong>{{ e.subject }}</strong></td>
             <td><strong>{{ e.level }}</strong></td>
+            <td>{{ e.duration_minutes }} mins</td>
             <td>{{ e.num_questions }}</td>
             <td>{{ e.distribution_mode }}</td>
             <td>{{ e.created_at }}</td>
@@ -80,6 +90,7 @@
         <tr>
           <th>Student</th>
           <th>Class Level</th>
+          <th>Subject</th>
           <th>Exam</th>
           <th>Exam Level</th>
           <th>Score</th>
@@ -91,6 +102,7 @@
           <tr>
             <td>{{ r.student_name }}</td>
             <td>{{ r.student_class }}</td>
+            <td>{{ r.subject }}</td>
             <td>{{ r.exam_title }}</td>
             <td>{{ r.exam_level }}</td>
             <td><strong>{{ r.score }} / {{ r.total_marks }}</strong></td>
