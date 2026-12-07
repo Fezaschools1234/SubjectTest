@@ -3,7 +3,6 @@ import json
 from io import BytesIO
 from datetime import datetime
 from functools import wraps
-from urllib.parse import urlparse
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
 from pydantic import BaseModel, Field
@@ -20,8 +19,10 @@ if USE_POSTGRES:
     import psycopg2.extras
     if DATABASE_URL.startswith("postgres://"):
         DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DBIntegrityError = psycopg2.IntegrityError
 else:
     import sqlite3
+    DBIntegrityError = sqlite3.IntegrityError
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-this-in-production")
@@ -29,10 +30,22 @@ app.secret_key = os.environ.get("SECRET_KEY", "change-this-in-production")
 ai_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
 
+class MCQItem(BaseModel):
+    question_text: str = Field(description="Clear academic multiple-choice question text.")
+    option_a: str = Field(description="Option A text without 'A.' prefix.")
+    option_b: str = Field(description="Option B text without 'B.' prefix.")
+    option_c: str = Field(description="Option C text without 'C.' prefix.")
+    option_d: str = Field(description="Option D text without 'D.' prefix.")
+    correct_option: str = Field(description="Single uppercase letter: A, B, C, or D.")
+
+
+class GeneratedExamPaper(BaseModel):
+    questions: list[MCQItem]
+
+
 def get_db():
     if USE_POSTGRES:
-        conn = psycopg2.connect(DATABASE_URL)
-        return conn
+        return psycopg2.connect(DATABASE_URL)
     conn = sqlite3.connect("subject_exams.db")
     conn.row_factory = sqlite3.Row
     return conn
@@ -63,11 +76,55 @@ def execute_sql(conn, sql, params=()):
 
 def init_db():
     conn = get_db()
-    if USE_POSTGRES:
-        with conn.cursor() as cur:
-            cur.execute("""
+    try:
+        if USE_POSTGRES:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        full_name TEXT NOT NULL,
+                        email TEXT UNIQUE NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
+                        school_campus TEXT DEFAULT 'SUBJECT GIRLS''',
+                        subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE'
+                    );
+                    CREATE TABLE IF NOT EXISTS exams (
+                        id SERIAL PRIMARY KEY,
+                        teacher_id INTEGER NOT NULL REFERENCES users(id),
+                        title TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        level TEXT NOT NULL,
+                        duration_minutes INTEGER NOT NULL,
+                        num_questions INTEGER NOT NULL,
+                        distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
+                        source_notes TEXT NOT NULL,
+                        shared_questions_json TEXT,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS student_exam_variants (
+                        id SERIAL PRIMARY KEY,
+                        exam_id INTEGER NOT NULL REFERENCES exams(id),
+                        student_id INTEGER NOT NULL REFERENCES users(id),
+                        questions_json TEXT NOT NULL,
+                        UNIQUE(exam_id, student_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS submissions (
+                        id SERIAL PRIMARY KEY,
+                        exam_id INTEGER NOT NULL REFERENCES exams(id),
+                        student_id INTEGER NOT NULL REFERENCES users(id),
+                        score INTEGER NOT NULL,
+                        total_marks INTEGER NOT NULL,
+                        answers_json TEXT NOT NULL,
+                        submitted_at TEXT NOT NULL,
+                        UNIQUE(exam_id, student_id)
+                    );
+                """)
+        else:
+            cur = conn.cursor()
+            cur.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
-                    id SERIAL PRIMARY KEY,
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                     full_name TEXT NOT NULL,
                     email TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
@@ -76,8 +133,8 @@ def init_db():
                     subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE'
                 );
                 CREATE TABLE IF NOT EXISTS exams (
-                    id SERIAL PRIMARY KEY,
-                    teacher_id INTEGER NOT NULL REFERENCES users(id),
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    teacher_id INTEGER NOT NULL,
                     title TEXT NOT NULL,
                     subject TEXT NOT NULL,
                     level TEXT NOT NULL,
@@ -86,80 +143,391 @@ def init_db():
                     distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
                     source_notes TEXT NOT NULL,
                     shared_questions_json TEXT,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (teacher_id) REFERENCES users(id)
                 );
                 CREATE TABLE IF NOT EXISTS student_exam_variants (
-                    id SERIAL PRIMARY KEY,
-                    exam_id INTEGER NOT NULL REFERENCES exams(id),
-                    student_id INTEGER NOT NULL REFERENCES users(id),
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    exam_id INTEGER NOT NULL,
+                    student_id INTEGER NOT NULL,
                     questions_json TEXT NOT NULL,
-                    UNIQUE(exam_id, student_id)
+                    UNIQUE(exam_id, student_id),
+                    FOREIGN KEY (exam_id) REFERENCES exams(id),
+                    FOREIGN KEY (student_id) REFERENCES users(id)
                 );
                 CREATE TABLE IF NOT EXISTS submissions (
-                    id SERIAL PRIMARY KEY,
-                    exam_id INTEGER NOT NULL REFERENCES exams(id),
-                    student_id INTEGER NOT NULL REFERENCES users(id),
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    exam_id INTEGER NOT NULL,
+                    student_id INTEGER NOT NULL,
                     score INTEGER NOT NULL,
                     total_marks INTEGER NOT NULL,
                     answers_json TEXT NOT NULL,
                     submitted_at TEXT NOT NULL,
-                    UNIQUE(exam_id, student_id)
+                    UNIQUE(exam_id, student_id),
+                    FOREIGN KEY (exam_id) REFERENCES exams(id),
+                    FOREIGN KEY (student_id) REFERENCES users(id)
                 );
             """)
-    else:
-        cur = conn.cursor()
-        cur.executescript("""
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                full_name TEXT NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
-                school_campus TEXT DEFAULT 'SUBJECT GIRLS''',
-                subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE'
-            );
-            CREATE TABLE IF NOT EXISTS exams (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                teacher_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                level TEXT NOT NULL,
-                duration_minutes INTEGER NOT NULL,
-                num_questions INTEGER NOT NULL,
-                distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
-                source_notes TEXT NOT NULL,
-                shared_questions_json TEXT,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (teacher_id) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS student_exam_variants (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                exam_id INTEGER NOT NULL,
-                student_id INTEGER NOT NULL,
-                questions_json TEXT NOT NULL,
-                UNIQUE(exam_id, student_id),
-                FOREIGN KEY (exam_id) REFERENCES exams(id),
-                FOREIGN KEY (student_id) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS submissions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                exam_id INTEGER NOT NULL,
-                student_id INTEGER NOT NULL,
-                score INTEGER NOT NULL,
-                total_marks INTEGER NOT NULL,
-                answers_json TEXT NOT NULL,
-                submitted_at TEXT NOT NULL,
-                UNIQUE(exam_id, student_id),
-                FOREIGN KEY (exam_id) REFERENCES exams(id),
-                FOREIGN KEY (student_id) REFERENCES users(id)
-            );
-        """)
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
 
 
-# Ensure tables exist when Gunicorn imports app
-try:
+_db_initialized = False
+
+
+@app.before_request
+def ensure_tables():
+    global _db_initialized
+    if not _db_initialized:
+        init_db()
+        _db_initialized = True
+
+
+def login_required(role=None):
+    def decorator(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if "user_id" not in session:
+                return redirect(url_for("login"))
+            if role and session.get("role") != role:
+                flash("Unauthorized access for your account role.", "error")
+                return redirect(url_for("index"))
+            return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def extract_text_from_upload(file_storage) -> str:
+    if not file_storage or not file_storage.filename:
+        return ""
+
+    filename = file_storage.filename.lower()
+    raw_bytes = file_storage.read()
+    if not raw_bytes:
+        return ""
+
+    if filename.endswith(".pdf"):
+        reader = PdfReader(BytesIO(raw_bytes))
+        pages = []
+        for idx, page in enumerate(reader.pages, start=1):
+            text = (page.extract_text() or "").strip()
+            if text:
+                pages.append(f"--- PDF Page {idx} ---\n{text}")
+        return "\n\n".join(pages)
+
+    if filename.endswith(".docx"):
+        doc = Document(BytesIO(raw_bytes))
+        parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                row_vals = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if row_vals:
+                    parts.append(" | ".join(row_vals))
+        return "\n".join(parts)
+
+    if filename.endswith(".pptx"):
+        prs = Presentation(BytesIO(raw_bytes))
+        slides = []
+        for slide_idx, slide in enumerate(prs.slides, start=1):
+            slide_lines = []
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    txt = shape.text_frame.text.strip()
+                    if txt:
+                        slide_lines.append(txt)
+                if shape.has_table:
+                    for row in shape.table.rows:
+                        row_vals = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                        if row_vals:
+                            slide_lines.append(" | ".join(row_vals))
+            if slide_lines:
+                slides.append(f"--- Slide {slide_idx} ---\n" + "\n".join(slide_lines))
+        return "\n\n".join(slides)
+
+    raise ValueError("Unsupported file format. Please upload a .pptx, .docx, or .pdf file.")
+
+
+def generate_questions_with_ai(notes: str, subject: str, level: str, count: int, variant_seed: str = "") -> list[dict]:
+    prompt = (
+        f"You are an expert secondary school examiner for {subject} ({level} level).\n"
+        f"Generate exactly {count} high-quality, competence-based multiple-choice questions based strictly on "
+        f"the teacher's notes/sample questions provided below.\n"
+        f"Rules:\n"
+        f"1. Each question must have exactly 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
+        f"2. Include analytical and application questions, not just pure recall.\n"
+        f"3. {variant_seed}\n\n"
+        f"TEACHER NOTES / SOURCE MATERIAL:\n{notes}"
+    )
+
+    response = ai_client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+        config={
+            "response_mime_type": "application/json",
+            "response_schema": GeneratedExamPaper.model_json_schema(),
+            "temperature": 0.75 if variant_seed else 0.4,
+        },
+    )
+    parsed = GeneratedExamPaper.model_validate_json(response.text)
+    return [q.model_dump() for q in parsed.questions[:count]]
+
+
+@app.route("/")
+def index():
+    if "user_id" in session:
+        if session["role"] == "teacher":
+            return redirect(url_for("teacher_dashboard"))
+        return redirect(url_for("student_dashboard"))
+    return redirect(url_for("login"))
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        full_name = request.form["full_name"].strip().upper()
+        email = request.form["email"].strip().lower()
+        password = request.form["password"]
+        role = request.form["role"]
+        school_campus = request.form.get("school_campus", "SUBJECT GIRLS'").strip().upper()
+        subject_or_class = request.form.get("subject_or_class", "COMPUTER SCIENCE").strip().upper()
+
+        conn = get_db()
+        try:
+            execute_sql(
+                conn,
+                """INSERT INTO users (full_name, email, password_hash, role, school_campus, subject_or_class)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (full_name, email, generate_password_hash(password), role, school_campus, subject_or_class),
+            )
+            conn.commit()
+            flash("Account created successfully! Please log in.", "success")
+            return redirect(url_for("login"))
+        except DBIntegrityError:
+            conn.rollback()
+            flash("An account with this email already exists.", "error")
+        finally:
+            conn.close()
+    return render_template("auth.html", mode="register")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = request.form["email"].strip().lower()
+        password = request.form["password"]
+
+        conn = get_db()
+        try:
+            user = query_one(conn, "SELECT * FROM users WHERE email = ?", (email,))
+        finally:
+            conn.close()
+
+        if user and check_password_hash(user["password_hash"], password):
+            session["user_id"] = user["id"]
+            session["full_name"] = user["full_name"]
+            session["role"] = user["role"]
+            session["school_campus"] = user["school_campus"]
+            session["subject_or_class"] = user["subject_or_class"]
+            return redirect(url_for("index"))
+        flash("Invalid email or password.", "error")
+    return render_template("auth.html", mode="login")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/teacher", methods=["GET", "POST"])
+@login_required(role="teacher")
+def teacher_dashboard():
+    conn = get_db()
+    try:
+        if request.method == "POST":
+            title = request.form["title"].strip().upper()
+            subject = request.form["subject"].strip()
+            level = request.form["level"].strip()
+            duration_minutes = int(request.form["duration_minutes"])
+            num_questions = int(request.form["num_questions"])
+            distribution_mode = request.form["distribution_mode"]
+            typed_notes = request.form.get("source_notes", "").strip()
+            uploaded_file = request.files.get("notes_file")
+
+            try:
+                extracted_notes = extract_text_from_upload(uploaded_file)
+                combined_notes = "\n\n".join(
+                    part for part in [extracted_notes, typed_notes] if part
+                ).strip()
+
+                if not combined_notes:
+                    raise ValueError("Please upload a .pptx, .docx, or .pdf file, or enter notes.")
+
+                shared_json = None
+                if distribution_mode == "same":
+                    questions = generate_questions_with_ai(combined_notes, subject, level, num_questions)
+                    shared_json = json.dumps(questions)
+
+                execute_sql(
+                    conn,
+                    """INSERT INTO exams
+                       (teacher_id, title, subject, level, duration_minutes, num_questions,
+                        distribution_mode, source_notes, shared_questions_json, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        session["user_id"],
+                        title,
+                        subject,
+                        level,
+                        duration_minutes,
+                        num_questions,
+                        distribution_mode,
+                        combined_notes,
+                        shared_json,
+                        datetime.now().strftime("%d %B, %Y %H:%M"),
+                    ),
+                )
+                conn.commit()
+                flash(f"Exam '{title}' published successfully!", "success")
+            except Exception as exc:
+                conn.rollback()
+                flash(f"Error creating exam: {exc}", "error")
+
+        exams = query_all(
+            conn, "SELECT * FROM exams WHERE teacher_id = ? ORDER BY id DESC", (session["user_id"],)
+        )
+        results = query_all(
+            conn,
+            """SELECT s.*, u.full_name AS student_name, u.school_campus, e.title AS exam_title, e.subject
+               FROM submissions s
+               JOIN users u ON s.student_id = u.id
+               JOIN exams e ON s.exam_id = e.id
+               WHERE e.teacher_id = ?
+               ORDER BY s.submitted_at DESC""",
+            (session["user_id"],),
+        )
+    finally:
+        conn.close()
+
+    return render_template("teacher_dashboard.html", exams=exams, results=results)
+
+
+@app.route("/student")
+@login_required(role="student")
+def student_dashboard():
+    conn = get_db()
+    try:
+        exams = query_all(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name,
+                      s.score AS my_score, s.total_marks AS my_total, s.submitted_at
+               FROM exams e
+               JOIN users u ON e.teacher_id = u.id
+               LEFT JOIN submissions s ON s.exam_id = e.id AND s.student_id = ?
+               ORDER BY e.id DESC""",
+            (session["user_id"],),
+        )
+    finally:
+        conn.close()
+    return render_template("student_dashboard.html", exams=exams)
+
+
+@app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
+@login_required(role="student")
+def take_exam(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name
+               FROM exams e JOIN users u ON e.teacher_id = u.id
+               WHERE e.id = ?""",
+            (exam_id,),
+        )
+
+        if not exam:
+            flash("Exam paper not found.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        existing_sub = query_one(
+            conn,
+            "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        if exam["distribution_mode"] == "same":
+            questions = json.loads(exam["shared_questions_json"])
+        else:
+            variant = query_one(
+                conn,
+                "SELECT questions_json FROM student_exam_variants WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if variant:
+                questions = json.loads(variant["questions_json"])
+            else:
+                seed_instruction = (
+                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
+                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
+                    f"is distinct from other students' papers while testing the exact same syllabus concepts."
+                )
+                questions = generate_questions_with_ai(
+                    exam["source_notes"],
+                    exam["subject"],
+                    exam["level"],
+                    exam["num_questions"],
+                    variant_seed=seed_instruction,
+                )
+                execute_sql(
+                    conn,
+                    "INSERT INTO student_exam_variants (exam_id, student_id, questions_json) VALUES (?, ?, ?)",
+                    (exam_id, session["user_id"], json.dumps(questions)),
+                )
+                conn.commit()
+
+        if request.method == "POST" and not existing_sub:
+            score = 0
+            student_answers = {}
+            for idx, q in enumerate(questions):
+                chosen = request.form.get(f"q_{idx}", "")
+                student_answers[str(idx)] = chosen
+                if chosen == q["correct_option"]:
+                    score += 1
+
+            total_marks = len(questions)
+            execute_sql(
+                conn,
+                """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    exam_id,
+                    session["user_id"],
+                    score,
+                    total_marks,
+                    json.dumps(student_answers),
+                    datetime.now().strftime("%d %B, %Y %H:%M"),
+                ),
+            )
+            conn.commit()
+            existing_sub = query_one(
+                conn,
+                "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            flash(f"Exam submitted! You scored {score} out of {total_marks}. Marks sent to your teacher.", "success")
+    finally:
+        conn.close()
+
+    return render_template(
+        "take_exam.html",
+        exam=exam,
+        questions=questions,
+        submission=existing_sub,
+        today_date=datetime.now().strftime("%dth %B, %Y"),
+    )
+
+
+if __name__ == "__main__":
     init_db()
-except Exception as e:
-    print("DB init warning:", e)
+    app.run(debug=True)
