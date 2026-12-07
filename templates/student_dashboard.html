@@ -6,45 +6,80 @@
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
     <strong>Registered Class Level:</strong> {{ student_class or session.get("class_levels") }}
   </p>
+
+  <div style="margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: #f8fafc; border: 1px solid #cbd5e1;">
+    <strong>Subjects Not Yet Attempted ({{ student_class or session.get("class_levels") }}):</strong>
+    {% if unattempted_subjects %}
+      <span>{{ unattempted_subjects | join(", ") }}</span>
+    {% else %}
+      <span>All available subject exams for your class level have been attempted.</span>
+    {% endif %}
+  </div>
 </div>
 
 <div class="card">
-  <h3>Available Exams for {{ student_class or session.get("class_levels") }}</h3>
-  {% if exams %}
+  <h3>Not Attempted Yet — Pending Subject Exams</h3>
+  {% if unattempted_exams %}
     <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
       <thead>
         <tr>
-          <th>Exam Title</th>
           <th>Subject</th>
+          <th>Exam Title</th>
           <th>Class Level</th>
           <th>Duration</th>
           <th>Questions</th>
           <th>Teacher</th>
-          <th>Status / Action</th>
+          <th>Action</th>
         </tr>
       </thead>
       <tbody>
-        {% for e in exams %}
+        {% for e in unattempted_exams %}
           <tr>
+            <td><strong>{{ e.subject }}</strong></td>
             <td>{{ e.title }}</td>
-            <td>{{ e.subject }}</td>
-            <td><strong>{{ e.level }}</strong></td>
+            <td>{{ e.level }}</td>
             <td>{{ e.duration_minutes }} mins</td>
             <td>{{ e.num_questions }}</td>
             <td>{{ e.teacher_name }}</td>
             <td>
-              {% if e.my_score is not none %}
-                Scored <strong>{{ e.my_score }} / {{ e.my_total }}</strong> ({{ e.submitted_at }})
-              {% else %}
-                <a class="btn" href="{{ url_for('take_exam', exam_id=e.id) }}">Start Exam</a>
-              {% endif %}
+              <a class="btn" href="{{ url_for('take_exam', exam_id=e.id) }}">Start Exam</a>
             </td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   {% else %}
-    <p>No exams are currently published for <strong>{{ student_class or session.get("class_levels") }}</strong>.</p>
+    <p>No unattempted exams remaining for <strong>{{ student_class or session.get("class_levels") }}</strong>.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Completed Exams</h3>
+  {% if attempted_exams %}
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th>Subject</th>
+          <th>Exam Title</th>
+          <th>Class Level</th>
+          <th>Score</th>
+          <th>Submitted At</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in attempted_exams %}
+          <tr>
+            <td><strong>{{ e.subject }}</strong></td>
+            <td>{{ e.title }}</td>
+            <td>{{ e.level }}</td>
+            <td><strong>{{ e.my_score }} / {{ e.my_total }}</strong></td>
+            <td>{{ e.submitted_at }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No completed exams yet.</p>
   {% endif %}
 </div>
 {% endblock %}
