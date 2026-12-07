@@ -2,8 +2,9 @@ import os
 import re
 import json
 import time
+import random
 from io import BytesIO
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -39,6 +40,19 @@ CLASS_LEVELS = [
     "FORM SIX",
 ]
 
+SUBJECT_CHOICES = [
+    "COMPUTER SCIENCE",
+    "INFORMATION AND COMPUTER STUDIES",
+    "MATHEMATICS",
+    "PHYSICS",
+    "CHEMISTRY",
+    "BIOLOGY",
+    "GEOGRAPHY",
+    "ENGLISH LANGUAGE",
+    "HISTORY",
+    "ECONOMICS",
+]
+
 
 class MCQItem(BaseModel):
     question_text: str = Field(description="Clear academic multiple-choice question text.")
@@ -56,6 +70,11 @@ class GeneratedExamPaper(BaseModel):
 def normalize_level(value: str) -> str:
     cleaned = re.sub(r"[-_]+", " ", (value or "").strip().upper())
     return re.sub(r"\s+", " ", cleaned)
+
+
+def normalize_subject(value: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (value or "").strip().upper())
+    return cleaned
 
 
 def parse_teacher_levels(raw_value: str) -> list[str]:
@@ -281,6 +300,8 @@ def extract_text_from_upload(file_storage) -> str:
 
 
 def generate_questions_with_ai(notes: str, subject: str, level: str, count: int, variant_seed: str = "") -> list[dict]:
+    trimmed_notes = notes[:12000]
+
     prompt = (
         f"You are an expert secondary school examiner for {subject} ({level} level).\n"
         f"Generate exactly {count} high-quality, competence-based multiple-choice questions based strictly on "
@@ -289,33 +310,39 @@ def generate_questions_with_ai(notes: str, subject: str, level: str, count: int,
         f"1. Each question must have exactly 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
         f"2. Include analytical and application questions, not just pure recall.\n"
         f"3. {variant_seed}\n\n"
-        f"TEACHER NOTES / SOURCE MATERIAL:\n{notes}"
+        f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes}"
     )
 
-    models_to_try = ["gemini-3.5-flash-lite"]
     last_error = None
-
-    for model_name in models_to_try:
-        for attempt in range(4):
-            try:
-                response = ai_client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config={
-                        "response_mime_type": "application/json",
-                        "response_schema": GeneratedExamPaper.model_json_schema(),
-                        "temperature": 0.75 if variant_seed else 0.4,
-                    },
-                )
-                parsed = GeneratedExamPaper.model_validate_json(response.text)
-                return [q.model_dump() for q in parsed.questions[:count]]
-            except Exception as exc:
-                last_error = exc
-                err_str = str(exc)
-                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise
+    for attempt in range(5):
+        try:
+            response = ai_client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": GeneratedExamPaper.model_json_schema(),
+                    "temperature": 0.75 if variant_seed else 0.4,
+                },
+            )
+            parsed = GeneratedExamPaper.model_validate_json(response.text)
+            return [q.model_dump() for q in parsed.questions[:count]]
+        except Exception as exc:
+            last_error = exc
+            err_str = str(exc)
+            is_transient = (
+                "503" in err_str
+                or "UNAVAILABLE" in err_str
+                or "429" in err_str
+                or "RESOURCE_EXHAUSTED" in err_str
+                or "500" in err_str
+                or "INTERNAL" in err_str
+            )
+            if is_transient and attempt < 4:
+                sleep_seconds = min(12, (2 ** attempt) + random.uniform(0.5, 2.0))
+                time.sleep(sleep_seconds)
+                continue
+            raise
 
     raise last_error
 
@@ -337,21 +364,25 @@ def register():
         password = request.form.get("password", "")
         role = request.form.get("role", "student").strip().lower()
         school_campus = request.form.get("school_campus", "FEZA GIRLS'").strip().upper()
-        subject_or_class = request.form.get("subject_or_class", "COMPUTER SCIENCE").strip().upper()
 
         if role == "teacher":
+            teaching_subject = normalize_subject(request.form.get("teaching_subject", ""))
+            custom_subject = normalize_subject(request.form.get("custom_subject", ""))
+            subject_value = custom_subject if teaching_subject == "OTHER" and custom_subject else (teaching_subject or "COMPUTER SCIENCE")
+
             selected_levels = [normalize_level(lvl) for lvl in request.form.getlist("teacher_levels")]
             valid_levels = [lvl for lvl in selected_levels if lvl in CLASS_LEVELS]
             if not valid_levels:
                 flash("Please select at least one class level you teach.", "error")
-                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
             class_levels_value = ", ".join(valid_levels)
         else:
             role = "student"
+            subject_value = normalize_subject(request.form.get("subject_or_class", "GENERAL STUDIES")) or "GENERAL STUDIES"
             student_class = normalize_level(request.form.get("student_class", ""))
             if student_class not in CLASS_LEVELS:
                 flash("Please select a valid class level (Form One, Form Two, Form Three, Form Five, or Form Six).", "error")
-                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
             class_levels_value = student_class
 
         conn = get_db()
@@ -360,7 +391,7 @@ def register():
                 conn,
                 """INSERT INTO users (full_name, email, password_hash, role, school_campus, subject_or_class, class_levels)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (full_name, email, generate_password_hash(password), role, school_campus, subject_or_class, class_levels_value),
+                (full_name, email, generate_password_hash(password), role, school_campus, subject_value, class_levels_value),
             )
             conn.commit()
             flash("Account created successfully! Please log in.", "success")
@@ -370,7 +401,7 @@ def register():
             flash("An account with this email already exists.", "error")
         finally:
             conn.close()
-    return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
+    return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -394,7 +425,7 @@ def login():
             session["class_levels"] = user["class_levels"] if "class_levels" in user.keys() and user["class_levels"] else ""
             return redirect(url_for("index"))
         flash("Invalid email or password.", "error")
-    return render_template("auth.html", mode="login", class_levels=CLASS_LEVELS)
+    return render_template("auth.html", mode="login", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
 
 
 @app.route("/logout")
@@ -410,15 +441,22 @@ def teacher_dashboard():
     try:
         teacher_user = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
         raw_levels = ""
+        teacher_subject = session.get("subject_or_class") or "COMPUTER SCIENCE"
         if teacher_user:
             raw_levels = (teacher_user["class_levels"] if "class_levels" in teacher_user.keys() and teacher_user["class_levels"] else "") or teacher_user["subject_or_class"] or ""
+            if teacher_user["subject_or_class"]:
+                teacher_subject = normalize_subject(teacher_user["subject_or_class"])
         teacher_levels = parse_teacher_levels(raw_levels)
         available_levels = teacher_levels if teacher_levels else CLASS_LEVELS
+
+        subject_options = list(SUBJECT_CHOICES)
+        if teacher_subject and teacher_subject not in subject_options:
+            subject_options.insert(0, teacher_subject)
 
         if request.method == "POST":
             try:
                 title = request.form.get("title", "").strip().upper()
-                subject = request.form.get("subject", "").strip() or (session.get("subject_or_class") or "Computer Science")
+                subject = normalize_subject(request.form.get("subject", "")) or teacher_subject
                 level = normalize_level(request.form.get("level", ""))
                 if not level:
                     level = available_levels[0]
@@ -436,6 +474,8 @@ def teacher_dashboard():
 
                 if not title:
                     raise ValueError("Please enter an exam title.")
+                if not subject:
+                    raise ValueError("Please select or enter a subject.")
                 if duration_minutes <= 0:
                     raise ValueError("Duration must be greater than 0 minutes.")
                 if not (1 <= num_questions <= 50):
@@ -474,7 +514,7 @@ def teacher_dashboard():
                     ),
                 )
                 conn.commit()
-                flash(f"Exam '{title}' published for {level} students only!", "success")
+                flash(f"Exam '{title}' ({subject}) published for {level} students only!", "success")
             except Exception as exc:
                 conn.rollback()
                 flash(f"Error creating exam: {exc}", "error")
@@ -502,6 +542,8 @@ def teacher_dashboard():
         results=results,
         class_levels=available_levels,
         all_class_levels=CLASS_LEVELS,
+        subjects=subject_options,
+        default_subject=teacher_subject,
     )
 
 
@@ -528,13 +570,29 @@ def student_dashboard():
                ORDER BY e.id DESC""",
             (session["user_id"],),
         )
-        exams = [
+        level_exams = [
             e for e in all_exams
             if student_class_norm and normalize_level(e["level"]) == student_class_norm
         ]
+        unattempted_exams = [e for e in level_exams if e["my_score"] is None]
+        attempted_exams = [e for e in level_exams if e["my_score"] is not None]
+
+        unattempted_subjects = []
+        for e in unattempted_exams:
+            subj = normalize_subject(e["subject"])
+            if subj and subj not in unattempted_subjects:
+                unattempted_subjects.append(subj)
     finally:
         conn.close()
-    return render_template("student_dashboard.html", exams=exams, student_class=student_class_norm)
+
+    return render_template(
+        "student_dashboard.html",
+        exams=level_exams,
+        unattempted_exams=unattempted_exams,
+        attempted_exams=attempted_exams,
+        unattempted_subjects=unattempted_subjects,
+        student_class=student_class_norm,
+    )
 
 
 @app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
@@ -597,7 +655,21 @@ def take_exam(exam_id):
                 )
                 conn.commit()
 
+        start_map = session.get("exam_start_times", {})
+        exam_key = str(exam_id)
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+
+        if not existing_sub:
+            if exam_key not in start_map:
+                start_map[exam_key] = now_ts
+                session["exam_start_times"] = start_map
+
+        started_at_ts = start_map.get(exam_key, now_ts)
+        duration_seconds = int(exam["duration_minutes"]) * 60
+        remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
+
         if request.method == "POST" and not existing_sub:
+            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
             score = 0
             student_answers = {}
             for idx, q in enumerate(questions):
@@ -621,12 +693,18 @@ def take_exam(exam_id):
                 ),
             )
             conn.commit()
+            start_map.pop(exam_key, None)
+            session["exam_start_times"] = start_map
+
             existing_sub = query_one(
                 conn,
                 "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
                 (exam_id, session["user_id"]),
             )
-            flash(f"Exam submitted! You scored {score} out of {total_marks}. Marks sent to your teacher.", "success")
+            if auto_submitted:
+                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks}.", "success")
+            else:
+                flash(f"Exam submitted! You scored {score} out of {total_marks}. Marks sent to your teacher.", "success")
     finally:
         conn.close()
 
@@ -635,6 +713,7 @@ def take_exam(exam_id):
         exam=exam,
         questions=questions,
         submission=existing_sub,
+        remaining_seconds=remaining_seconds,
         today_date=datetime.now().strftime("%dth %B, %Y"),
     )
 
