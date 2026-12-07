@@ -1,45 +1,237 @@
-<div id="student-class-box">
-  <label for="student_class">Select Class Level (Students — One Only)</label>
-  <select id="student_class" name="student_class">
-    {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
-      <option value="{{ lvl }}">{{ lvl.title() }}</option>
-    {% endfor %}
-  </select>
-</div>
-
-<div id="teacher-levels-box" style="display:none;">
-  <label>Select Class Levels Taught (Teachers — Multiple Allowed)</label>
-  {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
-    <label style="display:inline-flex; align-items:center; gap:6px; margin-right:12px;">
-      <input type="checkbox" name="teacher_levels" value="{{ lvl }}">
-      {{ lvl.title() }}
-    </label>
-  {% endfor %}
-</div>
-
-<script>
-  (function () {
-    const roleInputs = document.querySelectorAll('input[name="role"], select[name="role"]');
-    const studentBox = document.getElementById("student-class-box");
-    const teacherBox = document.getElementById("teacher-levels-box");
-
-    function syncRoleFields() {
-      let currentRole = "student";
-      const checked = document.querySelector('input[name="role"]:checked');
-      const roleSelect = document.querySelector('select[name="role"]');
-      if (checked) currentRole = checked.value.toLowerCase();
-      else if (roleSelect) currentRole = roleSelect.value.toLowerCase();
-
-      if (currentRole === "teacher") {
-        studentBox.style.display = "none";
-        teacherBox.style.display = "block";
-      } else {
-        studentBox.style.display = "block";
-        teacherBox.style.display = "none";
-      }
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ "Register" if mode == "register" else "Login" }} — SUBJECT GIRLS' Exam Portal</title>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, Helvetica, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #f3f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      color: #1f2937;
     }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: #ffffff;
+      border-radius: 10px;
+      padding: 28px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+      border-top: 5px solid #1e3a8a;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 22px;
+      color: #1e3a8a;
+      text-align: center;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      font-size: 13px;
+      color: #6b7280;
+      text-align: center;
+    }
+    .form-group {
+      margin-bottom: 15px;
+    }
+    label.field-label {
+      display: block;
+      font-weight: 600;
+      font-size: 13px;
+      margin-bottom: 6px;
+      color: #374151;
+    }
+    input[type="text"],
+    input[type="email"],
+    input[type="password"],
+    select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 14px;
+      background: #fff;
+    }
+    .level-box {
+      padding: 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #f8fafc;
+      margin-bottom: 15px;
+    }
+    .checkbox-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .checkbox-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .btn {
+      width: 100%;
+      padding: 11px;
+      border: none;
+      border-radius: 6px;
+      background: #1e3a8a;
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover {
+      background: #172554;
+    }
+    .flash {
+      padding: 10px 12px;
+      border-radius: 6px;
+      margin-bottom: 14px;
+      font-size: 13px;
+    }
+    .flash.error {
+      background: #fee2e2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+    .flash.success {
+      background: #dcfce7;
+      color: #166534;
+      border: 1px solid #bbf7d0;
+    }
+    .switch-link {
+      margin-top: 16px;
+      text-align: center;
+      font-size: 13px;
+    }
+    .switch-link a {
+      color: #1e3a8a;
+      font-weight: 600;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>SUBJECT GIRLS' EXAM PORTAL</h1>
+    <p class="subtitle">{{ "Create a Teacher or Student Account" if mode == "register" else "Sign in to continue" }}</p>
 
-    roleInputs.forEach(el => el.addEventListener("change", syncRoleFields));
-    syncRoleFields();
-  })();
-</script>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="flash {{ category }}">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    {% if mode == "register" %}
+      <form method="POST" action="{{ url_for('register') }}">
+        <div class="form-group">
+          <label class="field-label" for="full_name">Full Name</label>
+          <input type="text" id="full_name" name="full_name" required placeholder="e.g. AMINA HASSAN">
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="email">Email Address</label>
+          <input type="email" id="email" name="email" required placeholder="name@example.com">
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="password">Password</label>
+          <input type="password" id="password" name="password" required>
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="school_campus">School / Campus</label>
+          <input type="text" id="school_campus" name="school_campus" value="SUBJECT GIRLS'">
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="role">Account Role</label>
+          <select id="role" name="role" required>
+            <option value="student" selected>Student</option>
+            <option value="teacher">Teacher</option>
+          </select>
+        </div>
+
+        <div id="student-level-section" class="level-box">
+          <label class="field-label" for="student_class">Select Your Class Level (One Only)</label>
+          <select id="student_class" name="student_class">
+            {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
+              <option value="{{ lvl }}">{{ lvl.title() }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div id="teacher-level-section" class="level-box" style="display: none;">
+          <label class="field-label">Select Class Levels You Teach (Select One or More)</label>
+          <div class="checkbox-grid">
+            {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
+              <label class="checkbox-item">
+                <input type="checkbox" name="teacher_levels" value="{{ lvl }}">
+                <span>{{ lvl.title() }}</span>
+              </label>
+            {% endfor %}
+          </div>
+        </div>
+
+        <button type="submit" class="btn">Register Account</button>
+      </form>
+
+      <div class="switch-link">
+        Already have an account? <a href="{{ url_for('login') }}">Log in</a>
+      </div>
+    {% else %}
+      <form method="POST" action="{{ url_for('login') }}">
+        <div class="form-group">
+          <label class="field-label" for="email">Email Address</label>
+          <input type="email" id="email" name="email" required>
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="password">Password</label>
+          <input type="password" id="password" name="password" required>
+        </div>
+
+        <button type="submit" class="btn">Sign In</button>
+      </form>
+
+      <div class="switch-link">
+        Need an account? <a href="{{ url_for('register') }}">Register here</a>
+      </div>
+    {% endif %}
+  </div>
+
+  <script>
+    (function () {
+      const roleSelect = document.getElementById("role");
+      const studentSection = document.getElementById("student-level-section");
+      const teacherSection = document.getElementById("teacher-level-section");
+
+      if (!roleSelect || !studentSection || !teacherSection) return;
+
+      function toggleLevelFields() {
+        if (roleSelect.value === "teacher") {
+          studentSection.style.display = "none";
+          teacherSection.style.display = "block";
+        } else {
+          studentSection.style.display = "block";
+          teacherSection.style.display = "none";
+        }
+      }
+
+      roleSelect.addEventListener("change", toggleLevelFields);
+      toggleLevelFields();
+    })();
+  </script>
+</body>
+</html>
