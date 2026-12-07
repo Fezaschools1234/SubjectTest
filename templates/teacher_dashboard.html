@@ -94,6 +94,7 @@
           <th>Exam</th>
           <th>Exam Level</th>
           <th>Score</th>
+          <th>Percentage (%)</th>
           <th>Submitted At</th>
         </tr>
       </thead>
@@ -106,6 +107,7 @@
             <td>{{ r.exam_title }}</td>
             <td>{{ r.exam_level }}</td>
             <td><strong>{{ r.score }} / {{ r.total_marks }}</strong></td>
+            <td><strong>{{ r.percentage }}%</strong></td>
             <td>{{ r.submitted_at }}</td>
           </tr>
         {% endfor %}
@@ -113,6 +115,44 @@
     </table>
   {% else %}
     <p>No submissions recorded yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Registered Students, Passwords &amp; Password Reset</h3>
+  {% if students %}
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th>Student Name</th>
+          <th>Email</th>
+          <th>Class Level</th>
+          <th>Campus</th>
+          <th>Password</th>
+          <th>Reset Password</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for st in students %}
+          <tr>
+            <td><strong>{{ st.full_name }}</strong></td>
+            <td>{{ st.email }}</td>
+            <td>{{ st.class_levels }}</td>
+            <td>{{ st.school_campus }}</td>
+            <td><code>{{ st.plain_password or "—" }}</code></td>
+            <td>
+              <form method="POST" action="{{ url_for('teacher_reset_student_password') }}" style="display:flex; gap:6px; align-items:center; margin:0;">
+                <input type="hidden" name="student_id" value="{{ st.id }}" />
+                <input type="text" name="new_password" placeholder="New password" required style="width:140px; margin:0;" />
+                <button type="submit" class="btn" style="padding:6px 10px;">Reset</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No students registered yet.</p>
   {% endif %}
 </div>
 {% endblock %}
