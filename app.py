@@ -313,13 +313,15 @@ def generate_questions_with_ai(notes: str, subject: str, level: str, count: int,
     trimmed_notes = notes[:12000]
 
     prompt = (
-        f"You are an expert secondary school examiner for {subject} ({level} level).\n"
-        f"Generate exactly {count} high-quality, competence-based multiple-choice questions based strictly on "
-        f"the teacher's notes/sample questions provided below.\n"
+        f"You are an expert secondary school examiner writing strictly for the subject '{subject}' "
+        f"at the '{level}' class level.\n"
+        f"Generate exactly {count} high-quality, competence-based multiple-choice questions specifically "
+        f"assessing '{subject}' concepts grounded in the teacher's notes/sample questions below.\n"
         f"Rules:\n"
-        f"1. Each question must have exactly 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
-        f"2. Include analytical and application questions, not just pure recall.\n"
-        f"3. {variant_seed}\n\n"
+        f"1. Every question and option must belong to '{subject}' at '{level}' level.\n"
+        f"2. Each question must have exactly 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
+        f"3. Include analytical and application questions, not just pure recall.\n"
+        f"4. {variant_seed}\n\n"
         f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes}"
     )
 
@@ -391,7 +393,7 @@ def register():
             class_levels_value = ", ".join(valid_levels)
         else:
             role = "student"
-            subject_value = normalize_subject(request.form.get("subject_or_class", "GENERAL STUDIES")) or "GENERAL STUDIES"
+            subject_value = "GENERAL STUDIES"
             student_class = normalize_level(request.form.get("student_class", ""))
             if student_class not in CLASS_LEVELS:
                 flash("Please select a valid class level (Form One, Form Two, Form Three, Form Five, or Form Six).", "error")
@@ -464,7 +466,8 @@ def teacher_dashboard():
         available_levels = teacher_levels if teacher_levels else CLASS_LEVELS
 
         teacher_subjects = parse_teacher_subjects(raw_subjects)
-        available_subjects = teacher_subjects if teacher_subjects else SUBJECT_CHOICES
+        if not teacher_subjects:
+            teacher_subjects = ["COMPUTER SCIENCE"]
 
         if request.method == "POST":
             try:
@@ -476,8 +479,8 @@ def teacher_dashboard():
                 if level not in CLASS_LEVELS:
                     raise ValueError("Please select a valid class level for the exam.")
 
-                if not subject or subject not in available_subjects:
-                    raise ValueError("Please choose a subject from your registered teaching subjects.")
+                if subject not in teacher_subjects:
+                    raise ValueError("You can only create exams for subject(s) selected during your registration.")
 
                 duration_minutes = int(request.form.get("duration_minutes", "60"))
                 num_questions = int(request.form.get("num_questions", "10"))
@@ -556,7 +559,7 @@ def teacher_dashboard():
         results=results,
         class_levels=available_levels,
         all_class_levels=CLASS_LEVELS,
-        subjects=available_subjects,
+        subjects=teacher_subjects,
     )
 
 
