@@ -528,4 +528,209 @@ def teacher_dashboard():
                     ),
                 )
                 conn.commit()
-                flash(f
+                flash(f"Exam '{title}' ({subject}) published for {level} students only!", "success")
+            except Exception as exc:
+                conn.rollback()
+                flash(f"Error creating exam: {exc}", "error")
+
+        exams = query_all(
+            conn, "SELECT * FROM exams WHERE teacher_id = ? ORDER BY id DESC", (session["user_id"],)
+        )
+        results = query_all(
+            conn,
+            """SELECT s.*, u.full_name AS student_name, u.school_campus, u.class_levels AS student_class,
+                      e.title AS exam_title, e.subject, e.level AS exam_level
+               FROM submissions s
+               JOIN users u ON s.student_id = u.id
+               JOIN exams e ON s.exam_id = e.id
+               WHERE e.teacher_id = ?
+               ORDER BY s.submitted_at DESC""",
+            (session["user_id"],),
+        )
+    finally:
+        conn.close()
+
+    return render_template(
+        "teacher_dashboard.html",
+        exams=exams,
+        results=results,
+        class_levels=available_levels,
+        all_class_levels=CLASS_LEVELS,
+        subjects=available_subjects,
+    )
+
+
+@app.route("/student")
+@login_required(role="student")
+def student_dashboard():
+    conn = get_db()
+    try:
+        student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = ""
+        if student:
+            student_class_raw = (student["class_levels"] if "class_levels" in student.keys() and student["class_levels"] else "") or ""
+        if not student_class_raw:
+            student_class_raw = session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
+
+        all_exams = query_all(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name,
+                      s.score AS my_score, s.total_marks AS my_total, s.submitted_at
+               FROM exams e
+               JOIN users u ON e.teacher_id = u.id
+               LEFT JOIN submissions s ON s.exam_id = e.id AND s.student_id = ?
+               ORDER BY e.id DESC""",
+            (session["user_id"],),
+        )
+        level_exams = [
+            e for e in all_exams
+            if student_class_norm and normalize_level(e["level"]) == student_class_norm
+        ]
+        unattempted_exams = [e for e in level_exams if e["my_score"] is None]
+        attempted_exams = [e for e in level_exams if e["my_score"] is not None]
+
+        unattempted_subjects = []
+        for e in unattempted_exams:
+            subj = normalize_subject(e["subject"])
+            if subj and subj not in unattempted_subjects:
+                unattempted_subjects.append(subj)
+    finally:
+        conn.close()
+
+    return render_template(
+        "student_dashboard.html",
+        exams=level_exams,
+        unattempted_exams=unattempted_exams,
+        attempted_exams=attempted_exams,
+        unattempted_subjects=unattempted_subjects,
+        student_class=student_class_norm,
+    )
+
+
+@app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
+@login_required(role="student")
+def take_exam(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name
+               FROM exams e JOIN users u ON e.teacher_id = u.id
+               WHERE e.id = ?""",
+            (exam_id,),
+        )
+
+        if not exam:
+            flash("Exam paper not found.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        student = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = (student["class_levels"] if student and "class_levels" in student.keys() else "") or session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
+        if normalize_level(exam["level"]) != student_class_norm:
+            flash(f"This exam is restricted to {exam['level']} students only.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        existing_sub = query_one(
+            conn,
+            "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        if exam["distribution_mode"] == "same":
+            questions = json.loads(exam["shared_questions_json"])
+        else:
+            variant = query_one(
+                conn,
+                "SELECT questions_json FROM student_exam_variants WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if variant:
+                questions = json.loads(variant["questions_json"])
+            else:
+                seed_instruction = (
+                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
+                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
+                    f"is distinct from other students' papers while testing the exact same syllabus concepts."
+                )
+                questions = generate_questions_with_ai(
+                    exam["source_notes"],
+                    exam["subject"],
+                    exam["level"],
+                    exam["num_questions"],
+                    variant_seed=seed_instruction,
+                )
+                execute_sql(
+                    conn,
+                    "INSERT INTO student_exam_variants (exam_id, student_id, questions_json) VALUES (?, ?, ?)",
+                    (exam_id, session["user_id"], json.dumps(questions)),
+                )
+                conn.commit()
+
+        start_map = session.get("exam_start_times", {})
+        exam_key = str(exam_id)
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+
+        if not existing_sub:
+            if exam_key not in start_map:
+                start_map[exam_key] = now_ts
+                session["exam_start_times"] = start_map
+
+        started_at_ts = start_map.get(exam_key, now_ts)
+        duration_seconds = int(exam["duration_minutes"]) * 60
+        remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
+
+        if request.method == "POST" and not existing_sub:
+            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
+            score = 0
+            student_answers = {}
+            for idx, q in enumerate(questions):
+                chosen = request.form.get(f"q_{idx}", "")
+                student_answers[str(idx)] = chosen
+                if chosen == q["correct_option"]:
+                    score += 1
+
+            total_marks = len(questions)
+            execute_sql(
+                conn,
+                """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    exam_id,
+                    session["user_id"],
+                    score,
+                    total_marks,
+                    json.dumps(student_answers),
+                    datetime.now().strftime("%d %B, %Y %H:%M"),
+                ),
+            )
+            conn.commit()
+            start_map.pop(exam_key, None)
+            session["exam_start_times"] = start_map
+
+            existing_sub = query_one(
+                conn,
+                "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if auto_submitted:
+                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks}.", "success")
+            else:
+                flash(f"Exam submitted! You scored {score} out of {total_marks}. Marks sent to your teacher.", "success")
+    finally:
+        conn.close()
+
+    return render_template(
+        "take_exam.html",
+        exam=exam,
+        questions=questions,
+        submission=existing_sub,
+        remaining_seconds=remaining_seconds,
+        today_date=datetime.now().strftime("%dth %B, %Y"),
+    )
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
