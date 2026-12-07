@@ -301,10 +301,10 @@ def index():
 @app.route("/register", methods=["GET", "POST"])
 def register():
     if request.method == "POST":
-        full_name = request.form["full_name"].strip().upper()
-        email = request.form["email"].strip().lower()
-        password = request.form["password"]
-        role = request.form["role"]
+        full_name = request.form.get("full_name", "").strip().upper()
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        role = request.form.get("role", "student")
         school_campus = request.form.get("school_campus", "SUBJECT GIRLS'").strip().upper()
         subject_or_class = request.form.get("subject_or_class", "COMPUTER SCIENCE").strip().upper()
 
@@ -330,8 +330,8 @@ def register():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        email = request.form["email"].strip().lower()
-        password = request.form["password"]
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
 
         conn = get_db()
         try:
@@ -362,16 +362,26 @@ def teacher_dashboard():
     conn = get_db()
     try:
         if request.method == "POST":
-            title = request.form["title"].strip().upper()
-            subject = request.form["subject"].strip()
-            level = request.form["level"].strip()
-            duration_minutes = int(request.form["duration_minutes"])
-            num_questions = int(request.form["num_questions"])
-            distribution_mode = request.form["distribution_mode"]
-            typed_notes = request.form.get("source_notes", "").strip()
-            uploaded_file = request.files.get("notes_file")
-
             try:
+                title = request.form.get("title", "").strip().upper()
+                subject = request.form.get("subject", "").strip() or "Computer Science"
+                level = request.form.get("level", "").strip() or "A-Level"
+                duration_minutes = int(request.form.get("duration_minutes", "60"))
+                num_questions = int(request.form.get("num_questions", "10"))
+                distribution_mode = request.form.get("distribution_mode", "same").strip().lower()
+                if distribution_mode not in ("same", "different"):
+                    distribution_mode = "same"
+
+                typed_notes = request.form.get("source_notes", "").strip()
+                uploaded_file = request.files.get("notes_file")
+
+                if not title:
+                    raise ValueError("Please enter an exam title.")
+                if duration_minutes <= 0:
+                    raise ValueError("Duration must be greater than 0 minutes.")
+                if not (1 <= num_questions <= 50):
+                    raise ValueError("Number of questions must be between 1 and 50.")
+
                 extracted_notes = extract_text_from_upload(uploaded_file)
                 combined_notes = "\n\n".join(
                     part for part in [extracted_notes, typed_notes] if part
