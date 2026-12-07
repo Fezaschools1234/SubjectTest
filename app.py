@@ -61,7 +61,7 @@ def normalize_level(value: str) -> str:
 def parse_teacher_levels(raw_value: str) -> list[str]:
     if not raw_value:
         return []
-    parts = [normalize_level(p) for p in re.split(r"[,;]+", raw_value) if normalize_level(p)]
+    parts = [normalize_level(p) for p in re.split(r"[,;|]+", raw_value) if normalize_level(p)]
     valid = []
     for item in parts:
         if item in CLASS_LEVELS and item not in valid:
@@ -112,8 +112,9 @@ def init_db():
                         email TEXT UNIQUE NOT NULL,
                         password_hash TEXT NOT NULL,
                         role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
-                        school_campus TEXT DEFAULT 'SUBJECT GIRLS''',
-                        subject_or_class TEXT DEFAULT 'FORM SIX'
+                        school_campus TEXT DEFAULT 'FEZA GIRLS''',
+                        subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE',
+                        class_levels TEXT DEFAULT 'FORM SIX'
                     );
                     CREATE TABLE IF NOT EXISTS exams (
                         id SERIAL PRIMARY KEY,
@@ -146,6 +147,7 @@ def init_db():
                         UNIQUE(exam_id, student_id)
                     );
                 """)
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS class_levels TEXT DEFAULT 'FORM SIX'")
         else:
             cur = conn.cursor()
             cur.executescript("""
@@ -155,8 +157,9 @@ def init_db():
                     email TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
-                    school_campus TEXT DEFAULT 'SUBJECT GIRLS''',
-                    subject_or_class TEXT DEFAULT 'FORM SIX'
+                    school_campus TEXT DEFAULT 'FEZA GIRLS''',
+                    subject_or_class TEXT DEFAULT 'COMPUTER SCIENCE',
+                    class_levels TEXT DEFAULT 'FORM SIX'
                 );
                 CREATE TABLE IF NOT EXISTS exams (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -194,6 +197,9 @@ def init_db():
                     FOREIGN KEY (student_id) REFERENCES users(id)
                 );
             """)
+            cols = [row[1] for row in cur.execute("PRAGMA table_info(users)").fetchall()]
+            if "class_levels" not in cols:
+                cur.execute("ALTER TABLE users ADD COLUMN class_levels TEXT DEFAULT 'FORM SIX'")
         conn.commit()
     finally:
         conn.close()
@@ -330,7 +336,8 @@ def register():
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         role = request.form.get("role", "student").strip().lower()
-        school_campus = request.form.get("school_campus", "SUBJECT GIRLS'").strip().upper()
+        school_campus = request.form.get("school_campus", "FEZA GIRLS'").strip().upper()
+        subject_or_class = request.form.get("subject_or_class", "COMPUTER SCIENCE").strip().upper()
 
         if role == "teacher":
             selected_levels = [normalize_level(lvl) for lvl in request.form.getlist("teacher_levels")]
@@ -338,22 +345,22 @@ def register():
             if not valid_levels:
                 flash("Please select at least one class level you teach.", "error")
                 return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
-            subject_or_class = ", ".join(valid_levels)
+            class_levels_value = ", ".join(valid_levels)
         else:
             role = "student"
-            student_class = normalize_level(request.form.get("student_class", request.form.get("subject_or_class", "")))
+            student_class = normalize_level(request.form.get("student_class", ""))
             if student_class not in CLASS_LEVELS:
                 flash("Please select a valid class level (Form One, Form Two, Form Three, Form Five, or Form Six).", "error")
                 return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS)
-            subject_or_class = student_class
+            class_levels_value = student_class
 
         conn = get_db()
         try:
             execute_sql(
                 conn,
-                """INSERT INTO users (full_name, email, password_hash, role, school_campus, subject_or_class)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (full_name, email, generate_password_hash(password), role, school_campus, subject_or_class),
+                """INSERT INTO users (full_name, email, password_hash, role, school_campus, subject_or_class, class_levels)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (full_name, email, generate_password_hash(password), role, school_campus, subject_or_class, class_levels_value),
             )
             conn.commit()
             flash("Account created successfully! Please log in.", "success")
@@ -384,6 +391,7 @@ def login():
             session["role"] = user["role"]
             session["school_campus"] = user["school_campus"]
             session["subject_or_class"] = user["subject_or_class"]
+            session["class_levels"] = user["class_levels"] if "class_levels" in user.keys() and user["class_levels"] else ""
             return redirect(url_for("index"))
         flash("Invalid email or password.", "error")
     return render_template("auth.html", mode="login", class_levels=CLASS_LEVELS)
@@ -400,16 +408,17 @@ def logout():
 def teacher_dashboard():
     conn = get_db()
     try:
-        teacher_user = query_one(conn, "SELECT subject_or_class FROM users WHERE id = ?", (session["user_id"],))
-        teacher_levels = parse_teacher_levels(
-            (teacher_user["subject_or_class"] if teacher_user else "") or session.get("subject_or_class", "")
-        )
+        teacher_user = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        raw_levels = ""
+        if teacher_user:
+            raw_levels = (teacher_user["class_levels"] if "class_levels" in teacher_user.keys() and teacher_user["class_levels"] else "") or teacher_user["subject_or_class"] or ""
+        teacher_levels = parse_teacher_levels(raw_levels)
         available_levels = teacher_levels if teacher_levels else CLASS_LEVELS
 
         if request.method == "POST":
             try:
                 title = request.form.get("title", "").strip().upper()
-                subject = request.form.get("subject", "").strip() or "Computer Science"
+                subject = request.form.get("subject", "").strip() or (session.get("subject_or_class") or "Computer Science")
                 level = normalize_level(request.form.get("level", ""))
                 if not level:
                     level = available_levels[0]
@@ -475,7 +484,7 @@ def teacher_dashboard():
         )
         results = query_all(
             conn,
-            """SELECT s.*, u.full_name AS student_name, u.school_campus, u.subject_or_class AS student_class,
+            """SELECT s.*, u.full_name AS student_name, u.school_campus, u.class_levels AS student_class,
                       e.title AS exam_title, e.subject, e.level AS exam_level
                FROM submissions s
                JOIN users u ON s.student_id = u.id
@@ -501,8 +510,12 @@ def teacher_dashboard():
 def student_dashboard():
     conn = get_db()
     try:
-        student = query_one(conn, "SELECT subject_or_class FROM users WHERE id = ?", (session["user_id"],))
-        student_class_raw = (student["subject_or_class"] if student else "") or session.get("subject_or_class", "")
+        student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = ""
+        if student:
+            student_class_raw = (student["class_levels"] if "class_levels" in student.keys() and student["class_levels"] else "") or ""
+        if not student_class_raw:
+            student_class_raw = session.get("class_levels", "")
         student_class_norm = normalize_level(student_class_raw)
 
         all_exams = query_all(
@@ -517,7 +530,7 @@ def student_dashboard():
         )
         exams = [
             e for e in all_exams
-            if normalize_level(e["level"]) == student_class_norm
+            if student_class_norm and normalize_level(e["level"]) == student_class_norm
         ]
     finally:
         conn.close()
@@ -541,10 +554,11 @@ def take_exam(exam_id):
             flash("Exam paper not found.", "error")
             return redirect(url_for("student_dashboard"))
 
-        student = query_one(conn, "SELECT subject_or_class FROM users WHERE id = ?", (session["user_id"],))
-        student_class_norm = normalize_level((student["subject_or_class"] if student else "") or session.get("subject_or_class", ""))
+        student = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = (student["class_levels"] if student and "class_levels" in student.keys() else "") or session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
         if normalize_level(exam["level"]) != student_class_norm:
-            flash(f"This exam is only for {exam['level']} students.", "error")
+            flash(f"This exam is restricted to {exam['level']} students only.", "error")
             return redirect(url_for("student_dashboard"))
 
         existing_sub = query_one(
