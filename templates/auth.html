@@ -22,8 +22,9 @@
       <label>School / Campus</label>
       <input type="text" name="school_campus" value="FEZA GIRLS'" required />
 
+      <!-- Shown ONLY when Account Role == teacher -->
       <div id="teacher_subjects_group" style="display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;">
-        <label style="margin-bottom: 8px; display: block;">Teaching Subject(s) (Select One or More)</label>
+        <label style="margin-bottom: 8px; display: block;">Teaching Subject(s) — Teachers Only (Select One or More)</label>
         <div style="display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 6px;">
           {% for subj in subjects or ["COMPUTER SCIENCE"] %}
             <label style="display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 0; cursor: pointer;">
@@ -34,6 +35,7 @@
         </div>
       </div>
 
+      <!-- Shown ONLY when Account Role == student -->
       <div id="student_level_group" style="margin-top: 12px;">
         <label for="student_class_select">Class Level (Select One)</label>
         <select id="student_class_select" name="student_class">
@@ -43,6 +45,7 @@
         </select>
       </div>
 
+      <!-- Shown ONLY when Account Role == teacher -->
       <div id="teacher_levels_group" style="display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;">
         <label style="margin-bottom: 8px; display: block;">Class Levels Taught (Select One or More)</label>
         <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
@@ -82,20 +85,21 @@
     const roleSelect = document.getElementById("role_select");
     const studentGroup = document.getElementById("student_level_group");
     const studentSelect = document.getElementById("student_class_select");
-    const teacherGroup = document.getElementById("teacher_levels_group");
+    const teacherLevelsGroup = document.getElementById("teacher_levels_group");
     const teacherSubjectsGroup = document.getElementById("teacher_subjects_group");
 
     function updateRoleUI() {
-      if (roleSelect.value === "teacher") {
-        studentGroup.style.display = "none";
-        if (studentSelect) studentSelect.required = false;
-        teacherGroup.style.display = "block";
-        teacherSubjectsGroup.style.display = "block";
-      } else {
-        studentGroup.style.display = "block";
-        if (studentSelect) studentSelect.required = true;
-        teacherGroup.style.display = "none";
-        teacherSubjectsGroup.style.display = "none";
+      const isTeacher = roleSelect.value === "teacher";
+
+      studentGroup.style.display = isTeacher ? "none" : "block";
+      if (studentSelect) studentSelect.required = !isTeacher;
+
+      teacherSubjectsGroup.style.display = isTeacher ? "block" : "none";
+      teacherLevelsGroup.style.display = isTeacher ? "block" : "none";
+
+      if (!isTeacher) {
+        teacherSubjectsGroup.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = false);
+        teacherLevelsGroup.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = false);
       }
     }
 
