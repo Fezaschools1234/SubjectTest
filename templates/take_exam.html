@@ -11,6 +11,9 @@
     <strong>Teacher:</strong> {{ exam.teacher_name }} |
     <strong>Duration:</strong> {{ exam.duration_minutes }} mins |
     <strong>Date:</strong> {{ today_date }}
+    {% if not submission %}
+      | <span id="exam-sync-status" style="color: #0369a1; font-weight: 700;">Auto-saving typing every 4s</span>
+    {% endif %}
   </p>
 
   {% if not submission %}
@@ -41,25 +44,39 @@
           </div>
         {% endif %}
 
-        <label style="display: block; margin: 8px 0; cursor: pointer;">
-          <input type="radio" name="q_{{ loop.index0 }}" value="A" />
-          <strong>A.</strong> {{ q.option_a }}
-        </label>
+        {% if q.question_type == "code" %}
+          <p style="margin: 6px 0; font-size: 0.9rem; color: #334155;">
+            <strong>Write {{ (q.code_language or "python") | upper }} Code Below:</strong>
+          </p>
+          <textarea
+            name="q_code_{{ loop.index0 }}"
+            data-q-index="{{ loop.index0 }}"
+            class="live-code-answer"
+            rows="10"
+            style="font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 0.95rem;"
+            placeholder="Write your code here..."
+          >{{ q.starter_code or "" }}</textarea>
+        {% else %}
+          <label style="display: block; margin: 8px 0; cursor: pointer;">
+            <input type="radio" name="q_{{ loop.index0 }}" value="A" />
+            <strong>A.</strong> {{ q.option_a }}
+          </label>
 
-        <label style="display: block; margin: 8px 0; cursor: pointer;">
-          <input type="radio" name="q_{{ loop.index0 }}" value="B" />
-          <strong>B.</strong> {{ q.option_b }}
-        </label>
+          <label style="display: block; margin: 8px 0; cursor: pointer;">
+            <input type="radio" name="q_{{ loop.index0 }}" value="B" />
+            <strong>B.</strong> {{ q.option_b }}
+          </label>
 
-        <label style="display: block; margin: 8px 0; cursor: pointer;">
-          <input type="radio" name="q_{{ loop.index0 }}" value="C" />
-          <strong>C.</strong> {{ q.option_c }}
-        </label>
+          <label style="display: block; margin: 8px 0; cursor: pointer;">
+            <input type="radio" name="q_{{ loop.index0 }}" value="C" />
+            <strong>C.</strong> {{ q.option_c }}
+          </label>
 
-        <label style="display: block; margin: 8px 0; cursor: pointer;">
-          <input type="radio" name="q_{{ loop.index0 }}" value="D" />
-          <strong>D.</strong> {{ q.option_d }}
-        </label>
+          <label style="display: block; margin: 8px 0; cursor: pointer;">
+            <input type="radio" name="q_{{ loop.index0 }}" value="D" />
+            <strong>D.</strong> {{ q.option_d }}
+          </label>
+        {% endif %}
       </div>
     {% endfor %}
 
@@ -74,8 +91,10 @@
       const display = document.getElementById("countdown-display");
       const form = document.getElementById("exam-form");
       const autoInput = document.getElementById("auto-submitted-input");
+      const syncStatus = document.getElementById("exam-sync-status");
       const syncUrl = "{{ url_for('live_answer_sync', exam_id=exam.id) }}";
       let submitted = false;
+      let lastAnswersSnapshot = "";
 
       function formatTime(sec) {
         const safeSec = Math.max(0, sec);
@@ -87,26 +106,51 @@
       function collectAnswers() {
         const answers = {};
         if (!form) return answers;
+
         form.querySelectorAll("input[type='radio']:checked").forEach((radio) => {
           const idx = radio.name.replace("q_", "");
           answers[idx] = radio.value;
         });
+
+        form.querySelectorAll("textarea.live-code-answer").forEach((ta) => {
+          const idx = ta.getAttribute("data-q-index");
+          if (idx !== null) {
+            answers[idx] = ta.value;
+          }
+        });
+
         return answers;
       }
 
-      function pushLiveAnswers() {
-        fetch(syncUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ answers: collectAnswers() })
-        }).catch(() => {});
+      async function pushLiveAnswers(force) {
+        if (submitted) return;
+        const answers = collectAnswers();
+        const serialized = JSON.stringify(answers);
+        if (!force && serialized === lastAnswersSnapshot) return;
+
+        try {
+          const res = await fetch(syncUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ answers: answers })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            lastAnswersSnapshot = serialized;
+            if (syncStatus) {
+              syncStatus.textContent = "Auto-saved typing every 4s • Synced: " + (data.updated_at || new Date().toLocaleTimeString());
+            }
+          }
+        } catch (err) {}
       }
 
       if (form) {
         form.querySelectorAll("input[type='radio']").forEach((radio) => {
-          radio.addEventListener("change", pushLiveAnswers);
+          radio.addEventListener("change", () => pushLiveAnswers(true));
         });
       }
+
+      setInterval(() => pushLiveAnswers(false), 4000);
 
       function submitNow(isAuto) {
         if (submitted) return;
