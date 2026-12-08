@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+    <h2 style="margin: 0;">Code Lab — Write &amp; Run Code</h2>
+    <a class="btn" href="{{ url_for('index') }}" style="text-decoration: none;">Back to Dashboard</a>
+  </div>
+  <p style="margin-top: 8px;">
+    <strong>User:</strong> {{ session.get("full_name") }} ({{ session.get("role") | title }})
+    {% if updated_at %} | <strong>Last Saved:</strong> {{ updated_at }}{% endif %}
+  </p>
+
+  <form method="POST" id="code-lab-form">
+    <label for="language">Language Mode</label>
+    <select id="language" name="language" onchange="toggleCodeMode()">
+      <option value="python" {% if language == "python" %}selected{% endif %}>Python</option>
+      <option value="html" {% if language == "html" %}selected{% endif %}>HTML / CSS / JS</option>
+    </select>
+
+    <label for="code_content">Code Editor</label>
+    <textarea
+      id="code_content"
+      name="code_content"
+      rows="14"
+      style="font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 0.95rem;"
+      required
+    >{{ code_content }}</textarea>
+
+    <div style="display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap;">
+      <button type="submit" name="action" value="run" class="btn">Run Code</button>
+      <button type="submit" name="action" value="save" class="btn" style="background: #334155;">Save Draft</button>
+    </div>
+  </form>
+</div>
+
+<div class="card" id="python-output-card" style="{% if language == 'html' %}display:none;{% endif %}">
+  <h3>Execution Output</h3>
+  <pre style="background: #0f172a; color: #f8fafc; padding: 14px; border-radius: 8px; overflow-x: auto; white-space: pre-wrap;">{{ output_text or "Click 'Run Code' to see output." }}</pre>
+</div>
+
+<div class="card" id="html-preview-card" style="{% if language != 'html' %}display:none;{% endif %}">
+  <h3>Live HTML / CSS / JS Preview</h3>
+  <iframe id="html-preview-frame" sandbox="allow-scripts" style="width: 100%; min-height: 280px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;"></iframe>
+</div>
+
+{% if session.get("role") == "teacher" %}
+  <div class="card">
+    <h3>Live Student Code Workspaces</h3>
+    {% if student_workspaces %}
+      {% for sw in student_workspaces %}
+        <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 14px; background: #f8fafc;">
+          <p style="margin: 0 0 8px 0;">
+            <strong>{{ sw.full_name }}</strong> ({{ sw.class_levels }}) —
+            <strong>Lang:</strong> {{ sw.language | upper }} |
+            <strong>Updated:</strong> {{ sw.updated_at }}
+          </p>
+          <pre style="margin: 0; background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto;">{{ sw.code_content }}</pre>
+        </div>
+      {% endfor %}
+    {% else %}
+      <p>No student code activity recorded yet.</p>
+    {% endif %}
+  </div>
+{% endif %}
+
+<script>
+  function renderHtmlPreview() {
+    const frame = document.getElementById("html-preview-frame");
+    const editor = document.getElementById("code_content");
+    if (frame && editor) {
+      frame.srcdoc = editor.value;
+    }
+  }
+
+  function toggleCodeMode() {
+    const lang = document.getElementById("language").value;
+    const pyCard = document.getElementById("python-output-card");
+    const htmlCard = document.getElementById("html-preview-card");
+    if (lang === "html") {
+      pyCard.style.display = "none";
+      htmlCard.style.display = "block";
+      renderHtmlPreview();
+    } else {
+      pyCard.style.display = "block";
+      htmlCard.style.display = "none";
+    }
+  }
+
+  document.getElementById("code_content").addEventListener("input", function () {
+    if (document.getElementById("language").value === "html") {
+      renderHtmlPreview();
+    }
+  });
+
+  if (document.getElementById("language").value === "html") {
+    renderHtmlPreview();
+  }
+</script>
+{% endblock %}
