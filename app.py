@@ -56,6 +56,7 @@ CLASS_LEVELS = [
     "FORM ONE",
     "FORM TWO",
     "FORM THREE",
+    "FORM FOUR",
     "FORM FIVE",
     "FORM SIX",
 ]
@@ -64,6 +65,7 @@ SUBJECT_CHOICES = [
     "COMPUTER SCIENCE",
     "INFORMATION AND COMPUTER STUDIES",
     "MATHEMATICS",
+    "ADDITIONAL MATHS",
     "PHYSICS",
     "CHEMISTRY",
     "BIOLOGY",
@@ -71,6 +73,10 @@ SUBJECT_CHOICES = [
     "ENGLISH LANGUAGE",
     "HISTORY",
     "ECONOMICS",
+    "HTM",
+    "ACCOUNT",
+    "BST",
+    "ACADEMIC COMMUNICATION",
 ]
 
 SUPPORTED_CODE_LANGUAGES = ("python", "cpp", "java", "javascript", "html")
@@ -835,7 +841,7 @@ def register():
             subject_value = "GENERAL STUDIES"
             student_class = normalize_level(request.form.get("student_class", ""))
             if student_class not in CLASS_LEVELS:
-                flash("Please select a valid class level (Form One, Form Two, Form Three, Form Five, or Form Six).", "error")
+                flash("Please select a valid class level (Form One, Form Two, Form Three, Form Four, Form Five, or Form Six).", "error")
                 return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
             class_levels_value = student_class
 
