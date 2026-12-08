@@ -36,7 +36,7 @@
       <div id="student_level_group" style="margin-top: 12px;">
         <label for="student_class_select">Class Level (Select One)</label>
         <select id="student_class_select" name="student_class">
-          {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
+          {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE","FORM FOUR", "FORM FIVE", "FORM SIX"] %}
             <option value="{{ lvl }}">{{ lvl.title() }}</option>
           {% endfor %}
         </select>
@@ -45,7 +45,7 @@
       <div id="teacher_levels_group" style="display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;">
         <label style="margin-bottom: 8px; display: block;">Class Levels Taught (Select One or More)</label>
         <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
-          {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
+          {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE","FORM FOUR", "FORM FIVE", "FORM SIX"] %}
             <label style="display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 0; cursor: pointer;">
               <input type="checkbox" name="teacher_levels" value="{{ lvl }}" style="width: auto; margin: 0;" />
               <span>{{ lvl.title() }}</span>
