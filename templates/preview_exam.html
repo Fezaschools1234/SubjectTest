@@ -3,7 +3,10 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
     <h2 style="margin: 0;">{{ exam.title }} — Exam Preview</h2>
-    <a class="btn" href="{{ url_for('teacher_dashboard') }}" style="text-decoration: none;">Back to Teacher Dashboard</a>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <a class="btn" href="{{ url_for('export_exam_pdf', exam_id=exam.id) }}" style="text-decoration: none; background: #1e293b; color: #fff;">Export PDF</a>
+      <a class="btn" href="{{ url_for('teacher_dashboard') }}" style="text-decoration: none;">Back to Teacher Dashboard</a>
+    </div>
   </div>
 
   <p style="margin-top: 10px;">
@@ -31,16 +34,27 @@
         </div>
       {% endif %}
 
-      <ul style="list-style: none; padding-left: 0; margin: 10px 0;">
-        <li style="margin: 6px 0;"><strong>A.</strong> {{ q.option_a }}</li>
-        <li style="margin: 6px 0;"><strong>B.</strong> {{ q.option_b }}</li>
-        <li style="margin: 6px 0;"><strong>C.</strong> {{ q.option_c }}</li>
-        <li style="margin: 6px 0;"><strong>D.</strong> {{ q.option_d }}</li>
-      </ul>
+      {% if (q.question_type or 'mcq') == 'code' %}
+        <p style="margin: 8px 0; color: #0369a1;">
+          <strong>Coding Question ({{ (q.code_language or 'python') | upper }}) — No Multiple-Choice Options</strong>
+        </p>
+        {% if q.starter_code %}
+          <pre style="background: #0f172a; color: #f8fafc; padding: 10px; border-radius: 6px; overflow-x: auto;">{{ q.starter_code }}</pre>
+        {% endif %}
+      {% else %}
+        <ul style="list-style: none; padding-left: 0; margin: 10px 0;">
+          <li style="margin: 6px 0;"><strong>A.</strong> {{ q.option_a }}</li>
+          <li style="margin: 6px 0;"><strong>B.</strong> {{ q.option_b }}</li>
+          <li style="margin: 6px 0;"><strong>C.</strong> {{ q.option_c }}</li>
+          <li style="margin: 6px 0;"><strong>D.</strong> {{ q.option_d }}</li>
+        </ul>
+      {% endif %}
 
-      <p style="margin-top: 10px; color: #15803d;">
-        <strong>Correct Answer:</strong> {{ q.correct_option }}
-      </p>
+      {% if q.correct_option %}
+        <p style="margin-top: 10px; color: #15803d;">
+          <strong>Marking Key:</strong> {{ q.correct_option }}
+        </p>
+      {% endif %}
     </div>
   {% endfor %}
 {% else %}
