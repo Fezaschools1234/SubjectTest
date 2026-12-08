@@ -6,14 +6,17 @@
     <a class="btn" href="{{ url_for('index') }}" style="text-decoration: none;">Back to Dashboard</a>
   </div>
   <p style="margin-top: 8px;">
-    <strong>User:</strong> {{ session.get("full_name") }} ({{ session.get("role") | title }})
-    {% if updated_at %} | <strong>Last Saved:</strong> {{ updated_at }}{% endif %}
+    <strong>User:</strong> {{ session.get("full_name") }} ({{ session.get("role") | title }}) |
+    <span id="auto-sync-badge" style="color: #0369a1; font-weight: 700;">
+      Auto-submitting typing every 4s{% if updated_at %} &bull; Last saved: {{ updated_at }}{% endif %}
+    </span>
   </p>
 
   <form method="POST" id="code-lab-form">
     <label for="language">Language Mode</label>
     <select id="language" name="language" onchange="toggleCodeMode()">
       <option value="python" {% if language == "python" %}selected{% endif %}>Python</option>
+      <option value="cpp" {% if language == "cpp" %}selected{% endif %}>C++ (g++)</option>
       <option value="html" {% if language == "html" %}selected{% endif %}>HTML / CSS / JS</option>
     </select>
 
@@ -26,6 +29,17 @@
       required
     >{{ code_content }}</textarea>
 
+    <div id="stdin-wrapper" style="margin-top: 10px; {% if language == 'html' %}display:none;{% endif %}">
+      <label for="stdin_input">Data Input (stdin — one value/line per input() or cin)</label>
+      <textarea
+        id="stdin_input"
+        name="stdin_input"
+        rows="3"
+        placeholder="Example:&#10;5&#10;10"
+        style="font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 0.9rem;"
+      >{{ stdin_input }}</textarea>
+    </div>
+
     <div style="display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap;">
       <button type="submit" name="action" value="run" class="btn">Run Code</button>
       <button type="submit" name="action" value="save" class="btn" style="background: #334155;">Save Draft</button>
@@ -33,7 +47,7 @@
   </form>
 </div>
 
-<div class="card" id="python-output-card" style="{% if language == 'html' %}display:none;{% endif %}">
+<div class="card" id="code-output-card" style="{% if language == 'html' %}display:none;{% endif %}">
   <h3>Execution Output</h3>
   <pre style="background: #0f172a; color: #f8fafc; padding: 14px; border-radius: 8px; overflow-x: auto; white-space: pre-wrap;">{{ output_text or "Click 'Run Code' to see output." }}</pre>
 </div>
@@ -45,14 +59,14 @@
 
 {% if session.get("role") == "teacher" %}
   <div class="card">
-    <h3>Live Student Code Workspaces</h3>
+    <h3>Student Code Workspaces (Refresh Page to View Latest Typing)</h3>
     {% if student_workspaces %}
       {% for sw in student_workspaces %}
         <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 14px; background: #f8fafc;">
           <p style="margin: 0 0 8px 0;">
             <strong>{{ sw.full_name }}</strong> ({{ sw.class_levels }}) —
             <strong>Lang:</strong> {{ sw.language | upper }} |
-            <strong>Updated:</strong> {{ sw.updated_at }}
+            <strong>Last Synced:</strong> {{ sw.updated_at }}
           </p>
           <pre style="margin: 0; background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto;">{{ sw.code_content }}</pre>
         </div>
@@ -64,6 +78,10 @@
 {% endif %}
 
 <script>
+  const syncEndpoint = "{{ url_for('api_code_sync') }}";
+  const badge = document.getElementById("auto-sync-badge");
+  let lastSentPayload = "";
+
   function renderHtmlPreview() {
     const frame = document.getElementById("html-preview-frame");
     const editor = document.getElementById("code_content");
@@ -74,16 +92,49 @@
 
   function toggleCodeMode() {
     const lang = document.getElementById("language").value;
-    const pyCard = document.getElementById("python-output-card");
+    const outCard = document.getElementById("code-output-card");
     const htmlCard = document.getElementById("html-preview-card");
+    const stdinWrap = document.getElementById("stdin-wrapper");
     if (lang === "html") {
-      pyCard.style.display = "none";
+      outCard.style.display = "none";
+      stdinWrap.style.display = "none";
       htmlCard.style.display = "block";
       renderHtmlPreview();
     } else {
-      pyCard.style.display = "block";
+      outCard.style.display = "block";
+      stdinWrap.style.display = "block";
       htmlCard.style.display = "none";
     }
+  }
+
+  async function syncCodeDraft() {
+    const langEl = document.getElementById("language");
+    const codeEl = document.getElementById("code_content");
+    const stdinEl = document.getElementById("stdin_input");
+    if (!langEl || !codeEl) return;
+
+    const payloadObj = {
+      language: langEl.value,
+      code_content: codeEl.value,
+      stdin_input: stdinEl ? stdinEl.value : ""
+    };
+    const serialized = JSON.stringify(payloadObj);
+    if (serialized === lastSentPayload) return;
+
+    try {
+      const res = await fetch(syncEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: serialized
+      });
+      if (res.ok) {
+        const data = await res.json();
+        lastSentPayload = serialized;
+        if (badge) {
+          badge.textContent = "Auto-submitting typing every 4s • Synced: " + (data.updated_at || new Date().toLocaleTimeString());
+        }
+      }
+    } catch (e) {}
   }
 
   document.getElementById("code_content").addEventListener("input", function () {
@@ -95,5 +146,7 @@
   if (document.getElementById("language").value === "html") {
     renderHtmlPreview();
   }
+
+  setInterval(syncCodeDraft, 4000);
 </script>
 {% endblock %}
