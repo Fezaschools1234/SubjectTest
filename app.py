@@ -73,6 +73,16 @@ SUBJECT_CHOICES = [
     "ECONOMICS",
 ]
 
+SUPPORTED_CODE_LANGUAGES = ("python", "cpp", "java", "javascript", "html")
+
+DEFAULT_CODE_TEMPLATES = {
+    "python": "name = input('Enter name: ')\nprint('Hello,', name)\n",
+    "cpp": "#include <iostream>\n#include <string>\nusing namespace std;\n\nint main() {\n    string name;\n    if (getline(cin, name)) {\n        cout << \"Hello, \" << name << endl;\n    }\n    return 0;\n}\n",
+    "java": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        if (sc.hasNextLine()) {\n            String name = sc.nextLine();\n            System.out.println(\"Hello, \" + name);\n        }\n        sc.close();\n    }\n}\n",
+    "javascript": "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8').trim();\nconsole.log('Hello,', input || 'Student');\n",
+    "html": "<!DOCTYPE html>\n<html>\n<head>\n  <style>\n    body { font-family: Arial, sans-serif; padding: 16px; }\n    h2 { color: #0f294a; }\n  </style>\n</head>\n<body>\n  <h2>Hello from Code Lab</h2>\n  <p id='msg'>Live HTML/CSS/JS preview</p>\n  <script>\n    document.getElementById('msg').textContent += ' — Ready!';\n  </script>\n</body>\n</html>\n",
+}
+
 
 class ExamQuestionItem(BaseModel):
     question_type: str = Field(
@@ -571,9 +581,9 @@ def generate_questions_with_ai(
     raise last_error
 
 
-def execute_python_snippet(code_text: str, stdin_data: str = "") -> str:
+def execute_python_snippet(code_text: str, stdin_data: str = "", stdin_input: str = "") -> str:
     cleaned = strip_null_bytes(code_text)
-    cleaned_stdin = strip_null_bytes(stdin_data)
+    cleaned_stdin = strip_null_bytes(stdin_input if stdin_input else stdin_data)
     if len(cleaned) > 15000:
         return "Error: Code exceeds maximum length of 15,000 characters."
 
@@ -641,9 +651,9 @@ def execute_python_snippet(code_text: str, stdin_data: str = "") -> str:
     return "\n\n".join(combined) if combined else "(Program finished with no output)"
 
 
-def execute_cpp_snippet(code_text: str, stdin_data: str = "") -> str:
+def execute_cpp_snippet(code_text: str, stdin_data: str = "", stdin_input: str = "") -> str:
     cleaned = strip_null_bytes(code_text)
-    cleaned_stdin = strip_null_bytes(stdin_data)
+    cleaned_stdin = strip_null_bytes(stdin_input if stdin_input else stdin_data)
     if len(cleaned) > 15000:
         return "Error: Code exceeds maximum length of 15,000 characters."
 
@@ -687,6 +697,105 @@ def execute_cpp_snippet(code_text: str, stdin_data: str = "") -> str:
         return "Error: C++ compilation or execution timed out."
     except Exception as exc:
         return f"Error running C++ code: {strip_null_bytes(str(exc))}"
+
+
+def execute_java_snippet(code_text: str, stdin_input: str = "") -> str:
+    cleaned = strip_null_bytes(code_text)
+    cleaned_stdin = strip_null_bytes(stdin_input)
+    if len(cleaned) > 15000:
+        return "Error: Code exceeds maximum length of 15,000 characters."
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            class_match = re.search(r"public\s+class\s+([A-Za-z_][A-Za-z0-9_]*)", cleaned)
+            class_name = class_match.group(1) if class_match else "Main"
+            if not class_match:
+                cleaned = f"public class Main {{\n{cleaned}\n}}"
+                class_name = "Main"
+
+            src_path = os.path.join(tmpdir, f"{class_name}.java")
+            with open(src_path, "w", encoding="utf-8") as f:
+                f.write(cleaned)
+
+            compile_proc = subprocess.run(
+                ["javac", src_path],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if compile_proc.returncode != 0:
+                err_msg = strip_null_bytes(compile_proc.stderr or compile_proc.stdout).strip()
+                return f"[Java Compilation Error]\n{err_msg}"
+
+            run_proc = subprocess.run(
+                ["java", "-cp", tmpdir, class_name],
+                input=cleaned_stdin,
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            out_str = strip_null_bytes(run_proc.stdout).strip()
+            err_str = strip_null_bytes(run_proc.stderr).strip()
+            parts = []
+            if out_str:
+                parts.append(out_str)
+            if err_str:
+                parts.append(f"[Stderr]\n{err_str}")
+            return "\n\n".join(parts) if parts else "(Program finished with no output)"
+    except FileNotFoundError:
+        return "Error: Java compiler/runtime (javac/java) is not installed on this server/workstation."
+    except subprocess.TimeoutExpired:
+        return "Error: Java compilation or execution timed out."
+    except Exception as exc:
+        return f"Error running Java code: {strip_null_bytes(str(exc))}"
+
+
+def execute_js_snippet(code_text: str, stdin_input: str = "") -> str:
+    cleaned = strip_null_bytes(code_text)
+    cleaned_stdin = strip_null_bytes(stdin_input)
+    if len(cleaned) > 15000:
+        return "Error: Code exceeds maximum length of 15,000 characters."
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path = os.path.join(tmpdir, "script.js")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(cleaned)
+
+            run_proc = subprocess.run(
+                ["node", script_path],
+                input=cleaned_stdin,
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            out_str = strip_null_bytes(run_proc.stdout).strip()
+            err_str = strip_null_bytes(run_proc.stderr).strip()
+            parts = []
+            if out_str:
+                parts.append(out_str)
+            if err_str:
+                parts.append(f"[Stderr]\n{err_str}")
+            return "\n\n".join(parts) if parts else "(Program finished with no output)"
+    except FileNotFoundError:
+        return "Error: Node.js (node) is not installed on this server/workstation."
+    except subprocess.TimeoutExpired:
+        return "Error: JavaScript execution timed out."
+    except Exception as exc:
+        return f"Error running JavaScript code: {strip_null_bytes(str(exc))}"
+
+
+def run_code_by_language(language: str, code_content: str, stdin_input: str = "") -> str:
+    lang = (language or "python").strip().lower()
+    if lang == "cpp":
+        return execute_cpp_snippet(code_content, stdin_input=stdin_input)
+    if lang == "java":
+        return execute_java_snippet(code_content, stdin_input=stdin_input)
+    if lang == "javascript":
+        return execute_js_snippet(code_content, stdin_input=stdin_input)
+    if lang == "html":
+        return "(Rendered live in HTML/CSS/JS preview panel)"
+    return execute_python_snippet(code_content, stdin_input=stdin_input)
 
 
 @app.route("/")
@@ -1214,7 +1323,7 @@ def logout():
 def api_code_sync():
     data = request.get_json(silent=True) or {}
     language = strip_null_bytes(str(data.get("language", "python"))).strip().lower()
-    if language not in ("python", "cpp", "html"):
+    if language not in SUPPORTED_CODE_LANGUAGES:
         language = "python"
     code_content = strip_null_bytes(str(data.get("code_content", "")))
     stdin_input = strip_null_bytes(str(data.get("stdin_input", "")))
@@ -1258,18 +1367,14 @@ def code_lab():
         if request.method == "POST":
             try:
                 language = strip_null_bytes(request.form.get("language", "python")).strip().lower()
-                if language not in ("python", "cpp", "html"):
+                if language not in SUPPORTED_CODE_LANGUAGES:
                     language = "python"
                 code_content = strip_null_bytes(request.form.get("code_content", ""))
                 stdin_input = strip_null_bytes(request.form.get("stdin_input", ""))
                 action = request.form.get("action", "run")
 
-                if language == "python" and action == "run":
-                    output_text = execute_python_snippet(code_content, stdin_input=stdin_input)
-                elif language == "cpp" and action == "run":
-                    output_text = execute_cpp_snippet(code_content, stdin_input=stdin_input)
-                elif language == "html":
-                    output_text = "(Rendered live in HTML/CSS/JS preview panel)"
+                if action == "run":
+                    output_text = run_code_by_language(language, code_content, stdin_input=stdin_input)
                 else:
                     existing_ws = query_one(conn, "SELECT last_output FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
                     output_text = existing_ws["last_output"] if existing_ws else ""
@@ -1296,30 +1401,11 @@ def code_lab():
                 flash(f"Error running code: {strip_null_bytes(str(exc))}", "error")
 
         workspace = query_one(conn, "SELECT * FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
-        student_workspaces = []
-        if session.get("role") == "teacher":
-            available_levels = get_teacher_available_levels(conn, session["user_id"])
-            rows = query_all(
-                conn,
-                """SELECT cw.*, u.full_name, u.email, u.class_levels
-                   FROM code_workspaces cw
-                   JOIN users u ON cw.user_id = u.id
-                   WHERE u.role = 'student'
-                   ORDER BY cw.updated_at DESC""",
-            )
-            student_workspaces = [
-                dict(r) for r in rows
-                if student_matches_teacher_levels(r["class_levels"], available_levels)
-            ]
     finally:
         conn.close()
 
-    default_code = (
-        workspace["code_content"]
-        if workspace
-        else "name = input('Enter name: ')\nprint('Hello,', name)\n"
-    )
-    default_lang = workspace["language"] if workspace else "python"
+    default_lang = workspace["language"] if workspace and workspace["language"] in SUPPORTED_CODE_LANGUAGES else "python"
+    default_code = workspace["code_content"] if workspace else DEFAULT_CODE_TEMPLATES[default_lang]
     default_stdin = workspace["stdin_input"] if workspace and "stdin_input" in workspace.keys() else ""
     default_output = workspace["last_output"] if workspace else ""
 
@@ -1330,7 +1416,6 @@ def code_lab():
         stdin_input=default_stdin,
         output_text=default_output,
         updated_at=workspace["updated_at"] if workspace else "",
-        student_workspaces=student_workspaces,
     )
 
 
