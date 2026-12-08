@@ -2,23 +2,30 @@
 {% block content %}
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-    <h2 style="margin: 0;">Code Lab — Write &amp; Run Code</h2>
+    <h2 style="margin: 0;">Code Lab — Personal Workspace</h2>
     <a class="btn" href="{{ url_for('index') }}" style="text-decoration: none;">Back to Dashboard</a>
   </div>
   <p style="margin-top: 8px;">
-    <strong>User:</strong> {{ session.get("full_name") }} ({{ session.get("role") | title }}) |
+    <strong>Workspace Owner:</strong> {{ session.get("full_name") }} ({{ session.get("role") | title }}) — Private to your account |
     <span id="auto-sync-badge" style="color: #0369a1; font-weight: 700;">
-      Auto-submitting typing every 4s{% if updated_at %} &bull; Last saved: {{ updated_at }}{% endif %}
+      Auto-saving typing every 4s{% if updated_at %} &bull; Last saved: {{ updated_at }}{% endif %}
     </span>
   </p>
 
   <form method="POST" id="code-lab-form">
-    <label for="language">Language Mode</label>
-    <select id="language" name="language" onchange="toggleCodeMode()">
-      <option value="python" {% if language == "python" %}selected{% endif %}>Python</option>
-      <option value="cpp" {% if language == "cpp" %}selected{% endif %}>C++ (g++)</option>
-      <option value="html" {% if language == "html" %}selected{% endif %}>HTML / CSS / JS</option>
-    </select>
+    <div style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap;">
+      <div style="flex: 1; min-width: 200px;">
+        <label for="language">Language</label>
+        <select id="language" name="language" onchange="onLanguageChange()">
+          <option value="python" {% if language == "python" %}selected{% endif %}>Python</option>
+          <option value="cpp" {% if language == "cpp" %}selected{% endif %}>C++ (g++)</option>
+          <option value="java" {% if language == "java" %}selected{% endif %}>Java (javac / java)</option>
+          <option value="javascript" {% if language == "javascript" %}selected{% endif %}>JavaScript (Node.js)</option>
+          <option value="html" {% if language == "html" %}selected{% endif %}>HTML / CSS / JS</option>
+        </select>
+      </div>
+      <button type="button" class="btn" onclick="insertStarterTemplate()" style="background: #475569;">Load Sample Template</button>
+    </div>
 
     <label for="code_content">Code Editor</label>
     <textarea
@@ -30,12 +37,12 @@
     >{{ code_content }}</textarea>
 
     <div id="stdin-wrapper" style="margin-top: 10px; {% if language == 'html' %}display:none;{% endif %}">
-      <label for="stdin_input">Data Input (stdin — one value/line per input() or cin)</label>
+      <label for="stdin_input">Data Input (stdin — one value/line per input(), cin, Scanner, etc.)</label>
       <textarea
         id="stdin_input"
         name="stdin_input"
         rows="3"
-        placeholder="Example:&#10;5&#10;10"
+        placeholder="Example:&#10;Alice&#10;25"
         style="font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 0.9rem;"
       >{{ stdin_input }}</textarea>
     </div>
@@ -57,30 +64,18 @@
   <iframe id="html-preview-frame" sandbox="allow-scripts" style="width: 100%; min-height: 280px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;"></iframe>
 </div>
 
-{% if session.get("role") == "teacher" %}
-  <div class="card">
-    <h3>Student Code Workspaces (Refresh Page to View Latest Typing)</h3>
-    {% if student_workspaces %}
-      {% for sw in student_workspaces %}
-        <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 14px; background: #f8fafc;">
-          <p style="margin: 0 0 8px 0;">
-            <strong>{{ sw.full_name }}</strong> ({{ sw.class_levels }}) —
-            <strong>Lang:</strong> {{ sw.language | upper }} |
-            <strong>Last Synced:</strong> {{ sw.updated_at }}
-          </p>
-          <pre style="margin: 0; background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto;">{{ sw.code_content }}</pre>
-        </div>
-      {% endfor %}
-    {% else %}
-      <p>No student code activity recorded yet.</p>
-    {% endif %}
-  </div>
-{% endif %}
-
 <script>
   const syncEndpoint = "{{ url_for('api_code_sync') }}";
   const badge = document.getElementById("auto-sync-badge");
   let lastSentPayload = "";
+
+  const TEMPLATES = {
+    python: "name = input('Enter name: ')\nprint('Hello,', name)\n",
+    cpp: "#include <iostream>\n#include <string>\nusing namespace std;\n\nint main() {\n    string name;\n    if (getline(cin, name)) {\n        cout << \"Hello, \" << name << endl;\n    }\n    return 0;\n}\n",
+    java: "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        if (sc.hasNextLine()) {\n            String name = sc.nextLine();\n            System.out.println(\"Hello, \" + name);\n        }\n        sc.close();\n    }\n}\n",
+    javascript: "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8').trim();\nconsole.log('Hello,', input || 'Student');\n",
+    html: "<!DOCTYPE html>\n<html>\n<head>\n  <style>\n    body { font-family: Arial, sans-serif; padding: 16px; }\n    h2 { color: #0f294a; }\n  </style>\n</head>\n<body>\n  <h2>Hello from Code Lab</h2>\n  <p id='msg'>Live HTML/CSS/JS preview</p>\n  <script>\n    document.getElementById('msg').textContent += ' — Ready!';\n  </script>\n</body>\n</html>\n"
+  };
 
   function renderHtmlPreview() {
     const frame = document.getElementById("html-preview-frame");
@@ -90,7 +85,7 @@
     }
   }
 
-  function toggleCodeMode() {
+  function onLanguageChange() {
     const lang = document.getElementById("language").value;
     const outCard = document.getElementById("code-output-card");
     const htmlCard = document.getElementById("html-preview-card");
@@ -104,6 +99,15 @@
       outCard.style.display = "block";
       stdinWrap.style.display = "block";
       htmlCard.style.display = "none";
+    }
+  }
+
+  function insertStarterTemplate() {
+    const lang = document.getElementById("language").value;
+    const editor = document.getElementById("code_content");
+    if (editor && TEMPLATES[lang]) {
+      editor.value = TEMPLATES[lang];
+      if (lang === "html") renderHtmlPreview();
     }
   }
 
@@ -131,7 +135,7 @@
         const data = await res.json();
         lastSentPayload = serialized;
         if (badge) {
-          badge.textContent = "Auto-submitting typing every 4s • Synced: " + (data.updated_at || new Date().toLocaleTimeString());
+          badge.textContent = "Auto-saving typing every 4s • Synced: " + (data.updated_at || new Date().toLocaleTimeString());
         }
       }
     } catch (e) {}
