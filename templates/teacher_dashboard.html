@@ -1,18 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card" style="position: sticky; top: 8px; z-index: 20; background: #ffffff;">
-  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
-    <strong style="margin-right: 6px;">Quick Jump:</strong>
-    <a class="btn" href="#create-test-section">Create Test</a>
-    <a class="btn" href="#attempt-summary-section">Attempt Summary</a>
-    <a class="btn" href="#non-attempted-section">Non-Attempted Tests</a>
-    <a class="btn" href="#published-exams-section">Published Exams</a>
-    <a class="btn" href="#results-section">See Results</a>
-    <a class="btn" href="#students-passwords-section">Students &amp; Passwords</a>
-  </div>
-</div>
+{% set total_not_attempted = non_attempted_rows | length %}
 
-<div id="create-test-section" class="card">
+<div class="card">
   <h2>Teacher Dashboard — {{ session.get("full_name") }}</h2>
   <p>
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
@@ -20,7 +10,71 @@
     <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}
   </p>
 
-  <form method="POST" enctype="multipart/form-data">
+  <!-- Summary Cards (Click any summary card to open that area) -->
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 16px;">
+    <button type="button" class="spa-trigger card" data-target="panel-create"
+            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #0f294a; background: #f8fafc;">
+      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Create Assessment</div>
+      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">+ New Exam</div>
+      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Click to open builder</div>
+    </button>
+
+    <button type="button" class="spa-trigger card" data-target="panel-summary"
+            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
+      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Attempt Summary</div>
+      <div style="font-size: 1.25rem; font-weight: 800; color: #15803d; margin-top: 4px;">{{ results | length }} Done</div>
+      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Across {{ exams | length }} test(s)</div>
+    </button>
+
+    <button type="button" class="spa-trigger card" data-target="panel-non-attempted"
+            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
+      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Non-Attempted Tests</div>
+      <div style="font-size: 1.25rem; font-weight: 800; color: #b91c1c; margin-top: 4px;">{{ total_not_attempted }}</div>
+      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Pending student attempts</div>
+    </button>
+
+    <button type="button" class="spa-trigger card" data-target="panel-exams"
+            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
+      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Published Exams</div>
+      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">{{ exams | length }}</div>
+      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">View created papers</div>
+    </button>
+
+    <button type="button" class="spa-trigger card" data-target="panel-results"
+            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
+      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Results &amp; Marks</div>
+      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">{{ results | length }}</div>
+      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Scores &amp; percentages</div>
+    </button>
+
+    <button type="button" class="spa-trigger card" data-target="panel-students"
+            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
+      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Students &amp; Passwords</div>
+      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">{{ students | length }}</div>
+      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">View &amp; reset passwords</div>
+    </button>
+  </div>
+
+  <!-- Action Buttons Bar -->
+  <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; align-items: center;">
+    <button type="button" class="btn spa-trigger" data-target="panel-create">Create Test</button>
+    <button type="button" class="btn spa-trigger" data-target="panel-summary">Attempt Summary</button>
+    <button type="button" class="btn spa-trigger" data-target="panel-non-attempted">Non-Attempted Tests</button>
+    <button type="button" class="btn spa-trigger" data-target="panel-exams">Published Exams</button>
+    <button type="button" class="btn spa-trigger" data-target="panel-results">See Results</button>
+    <button type="button" class="btn spa-trigger" data-target="panel-students">Students &amp; Passwords</button>
+    <button type="button" id="spa-close-btn" class="btn" style="display: none; background: #475569;">Close Panel</button>
+  </div>
+</div>
+
+<!-- Single-Page Target Panels (Hidden until clicked) -->
+<div id="panel-create" class="spa-panel card" style="display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h3 style="margin: 0;">Create AI Exam Paper</h3>
+    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+  </div>
+
+  <form method="POST" enctype="multipart/form-data" style="margin-top: 12px;">
     <label for="title">Assessment / Exam Title</label>
     <input type="text" id="title" name="title" placeholder="e.g. TERMINAL EXAMINATION — COMPUTER SCIENCE" required />
 
@@ -60,10 +114,14 @@
   </form>
 </div>
 
-<div id="attempt-summary-section" class="card">
-  <h3>Test Attempt Summary (Attempted vs. Not Attempted)</h3>
+<div id="panel-summary" class="spa-panel card" style="display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h3 style="margin: 0;">Test Attempt Summary (Attempted vs. Not Attempted)</h3>
+    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+  </div>
+
   {% if exam_summaries %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
       <thead>
         <tr>
           <th>Test / Exam Title</th>
@@ -96,14 +154,18 @@
       </tbody>
     </table>
   {% else %}
-    <p>No test attempt summaries available yet.</p>
+    <p style="margin-top: 12px;">No test attempt summaries available yet.</p>
   {% endif %}
 </div>
 
-<div id="non-attempted-section" class="card">
-  <h3>Non-Attempted Tests / Quizzes by Student</h3>
+<div id="panel-non-attempted" class="spa-panel card" style="display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h3 style="margin: 0;">Non-Attempted Tests / Quizzes by Student</h3>
+    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+  </div>
+
   {% if non_attempted_rows %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
       <thead>
         <tr>
           <th>Student Name</th>
@@ -126,14 +188,18 @@
       </tbody>
     </table>
   {% else %}
-    <p>No pending non-attempted tests found for your exams.</p>
+    <p style="margin-top: 12px;">No pending non-attempted tests found for your exams.</p>
   {% endif %}
 </div>
 
-<div id="published-exams-section" class="card">
-  <h3>Published Exams</h3>
+<div id="panel-exams" class="spa-panel card" style="display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h3 style="margin: 0;">Published Exams</h3>
+    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+  </div>
+
   {% if exams %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
       <thead>
         <tr>
           <th>Title</th>
@@ -160,14 +226,18 @@
       </tbody>
     </table>
   {% else %}
-    <p>No exams created yet.</p>
+    <p style="margin-top: 12px;">No exams created yet.</p>
   {% endif %}
 </div>
 
-<div id="results-section" class="card">
-  <h3>Student Submissions &amp; Gradebook</h3>
+<div id="panel-results" class="spa-panel card" style="display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h3 style="margin: 0;">Student Submissions &amp; Gradebook</h3>
+    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+  </div>
+
   {% if results %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
       <thead>
         <tr>
           <th>Student</th>
@@ -196,14 +266,18 @@
       </tbody>
     </table>
   {% else %}
-    <p>No submissions recorded yet.</p>
+    <p style="margin-top: 12px;">No submissions recorded yet.</p>
   {% endif %}
 </div>
 
-<div id="students-passwords-section" class="card">
-  <h3>Registered Students, Passwords &amp; Password Reset</h3>
+<div id="panel-students" class="spa-panel card" style="display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h3 style="margin: 0;">Registered Students, Passwords &amp; Password Reset</h3>
+    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+  </div>
+
   {% if students %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
       <thead>
         <tr>
           <th>Student Name</th>
@@ -234,7 +308,73 @@
       </tbody>
     </table>
   {% else %}
-    <p>No students registered yet.</p>
+    <p style="margin-top: 12px;">No students registered yet.</p>
   {% endif %}
 </div>
+
+<script>
+  (function () {
+    const triggers = document.querySelectorAll(".spa-trigger");
+    const panels = document.querySelectorAll(".spa-panel");
+    const closeBtn = document.getElementById("spa-close-btn");
+    const inlineCloses = document.querySelectorAll(".spa-close-inline");
+    let activePanelId = null;
+
+    function openPanel(targetId) {
+      if (activePanelId === targetId) {
+        closeAllPanels();
+        return;
+      }
+
+      panels.forEach((panel) => {
+        panel.style.display = panel.id === targetId ? "block" : "none";
+      });
+
+      triggers.forEach((btn) => {
+        const isSelected = btn.getAttribute("data-target") === targetId;
+        btn.style.outline = isSelected ? "2px solid #0f294a" : "none";
+      });
+
+      activePanelId = targetId;
+      if (closeBtn) {
+        closeBtn.style.display = "inline-block";
+      }
+
+      const activeEl = document.getElementById(targetId);
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+
+    function closeAllPanels() {
+      panels.forEach((panel) => {
+        panel.style.display = "none";
+      });
+      triggers.forEach((btn) => {
+        btn.style.outline = "none";
+      });
+      activePanelId = null;
+      if (closeBtn) {
+        closeBtn.style.display = "none";
+      }
+    }
+
+    triggers.forEach((btn) => {
+      btn.addEventListener("click", function () {
+        const targetId = this.getAttribute("data-target");
+        if (targetId) {
+          openPanel(targetId);
+        }
+      });
+    });
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", closeAllPanels);
+    }
+
+    inlineCloses.forEach((btn) => {
+      btn.addEventListener("click", closeAllPanels);
+    });
+  })();
+</script>
 {% endblock %}
