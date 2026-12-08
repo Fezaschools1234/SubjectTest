@@ -1,8 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="card">
-  <h2>{{ exam.title }}</h2>
-  <p>
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+    <h2 style="margin: 0;">{{ exam.title }}</h2>
+    <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
+  </div>
+  <p style="margin-top: 8px;">
     <strong>Subject:</strong> {{ exam.subject }} |
     <strong>Class Level:</strong> {{ exam.level }} |
     <strong>Teacher:</strong> {{ exam.teacher_name }} |
@@ -71,6 +74,7 @@
       const display = document.getElementById("countdown-display");
       const form = document.getElementById("exam-form");
       const autoInput = document.getElementById("auto-submitted-input");
+      const syncUrl = "{{ url_for('live_answer_sync', exam_id=exam.id) }}";
       let submitted = false;
 
       function formatTime(sec) {
@@ -78,6 +82,30 @@
         const mins = Math.floor(safeSec / 60);
         const secs = safeSec % 60;
         return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+      }
+
+      function collectAnswers() {
+        const answers = {};
+        if (!form) return answers;
+        form.querySelectorAll("input[type='radio']:checked").forEach((radio) => {
+          const idx = radio.name.replace("q_", "");
+          answers[idx] = radio.value;
+        });
+        return answers;
+      }
+
+      function pushLiveAnswers() {
+        fetch(syncUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ answers: collectAnswers() })
+        }).catch(() => {});
+      }
+
+      if (form) {
+        form.querySelectorAll("input[type='radio']").forEach((radio) => {
+          radio.addEventListener("change", pushLiveAnswers);
+        });
       }
 
       function submitNow(isAuto) {
