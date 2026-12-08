@@ -17,22 +17,51 @@
     margin: 0;
     padding: 16px 18px;
     border-radius: 12px;
-    border: 1px solid #dbe2ea;
-    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-    box-shadow: 0 2px 6px rgba(15, 41, 74, 0.05);
-    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+    border: 1px solid #cbd5e1;
+    box-shadow: 0 2px 6px rgba(15, 41, 74, 0.06);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, filter 0.16s ease;
+  }
+
+  .summary-card--create {
+    background: linear-gradient(180deg, #eff6ff 0%, #dbeafe 100%);
+    border-color: #93c5fd;
+  }
+
+  .summary-card--summary {
+    background: linear-gradient(180deg, #f0fdf4 0%, #dcfce7 100%);
+    border-color: #86efac;
+  }
+
+  .summary-card--non-attempted {
+    background: linear-gradient(180deg, #fef2f2 0%, #fee2e2 100%);
+    border-color: #fca5a5;
+  }
+
+  .summary-card--exams {
+    background: linear-gradient(180deg, #faf5ff 0%, #f3e8ff 100%);
+    border-color: #d8b4fe;
+  }
+
+  .summary-card--results {
+    background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+    border-color: #fcd34d;
+  }
+
+  .summary-card--students {
+    background: linear-gradient(180deg, #ecfeff 0%, #cffafe 100%);
+    border-color: #67e8f9;
   }
 
   .summary-card:hover {
     transform: translateY(-2px);
-    box-shadow: 0 8px 18px rgba(15, 41, 74, 0.1);
-    border-color: #64748b;
+    box-shadow: 0 8px 18px rgba(15, 41, 74, 0.12);
+    filter: brightness(0.985);
   }
 
   .summary-card.is-active {
     border: 2px solid #0f294a;
-    background: linear-gradient(180deg, #eff6ff 0%, #dbeafe 100%);
-    box-shadow: 0 10px 22px rgba(15, 41, 74, 0.14);
+    box-shadow: 0 10px 22px rgba(15, 41, 74, 0.18);
+    transform: translateY(-2px);
   }
 
   .summary-label {
@@ -40,7 +69,7 @@
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    color: #475569;
+    color: #334155;
   }
 
   .summary-value {
@@ -62,7 +91,7 @@
   .summary-hint {
     margin-top: 8px;
     font-size: 0.78rem;
-    color: #64748b;
+    color: #475569;
     font-weight: 600;
   }
 
@@ -125,39 +154,39 @@
     <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}
   </p>
 
-  <!-- Decorated Summary Cards (Click any summary to display its area below) -->
+  <!-- Color-Coded Summary Cards (Click any summary to display its area below) -->
   <div class="summary-grid" role="tablist" aria-label="Teacher Dashboard Sections">
-    <button type="button" class="summary-card spa-trigger" data-target="panel-create" aria-controls="panel-create">
+    <button type="button" class="summary-card summary-card--create spa-trigger" data-target="panel-create" aria-controls="panel-create">
       <div class="summary-label">Create Assessment</div>
       <div class="summary-value">+ New Exam</div>
       <div class="summary-hint">Click to open exam builder</div>
     </button>
 
-    <button type="button" class="summary-card spa-trigger" data-target="panel-summary" aria-controls="panel-summary">
+    <button type="button" class="summary-card summary-card--summary spa-trigger" data-target="panel-summary" aria-controls="panel-summary">
       <div class="summary-label">Attempt Summary</div>
       <div class="summary-value is-success">{{ results | length }} Done</div>
       <div class="summary-hint">Across {{ exams | length }} test(s) &bull; Click to view</div>
     </button>
 
-    <button type="button" class="summary-card spa-trigger" data-target="panel-non-attempted" aria-controls="panel-non-attempted">
+    <button type="button" class="summary-card summary-card--non-attempted spa-trigger" data-target="panel-non-attempted" aria-controls="panel-non-attempted">
       <div class="summary-label">Non-Attempted Tests</div>
       <div class="summary-value is-danger">{{ total_not_attempted }}</div>
       <div class="summary-hint">Pending attempts &bull; Click to view</div>
     </button>
 
-    <button type="button" class="summary-card spa-trigger" data-target="panel-exams" aria-controls="panel-exams">
+    <button type="button" class="summary-card summary-card--exams spa-trigger" data-target="panel-exams" aria-controls="panel-exams">
       <div class="summary-label">Published Exams</div>
       <div class="summary-value">{{ exams | length }}</div>
       <div class="summary-hint">Created papers &bull; Click to view</div>
     </button>
 
-    <button type="button" class="summary-card spa-trigger" data-target="panel-results" aria-controls="panel-results">
+    <button type="button" class="summary-card summary-card--results spa-trigger" data-target="panel-results" aria-controls="panel-results">
       <div class="summary-label">Results &amp; Marks</div>
       <div class="summary-value">{{ results | length }}</div>
       <div class="summary-hint">Scores &amp; % &bull; Click to view</div>
     </button>
 
-    <button type="button" class="summary-card spa-trigger" data-target="panel-students" aria-controls="panel-students">
+    <button type="button" class="summary-card summary-card--students spa-trigger" data-target="panel-students" aria-controls="panel-students">
       <div class="summary-label">Students &amp; Passwords</div>
       <div class="summary-value">{{ students | length }}</div>
       <div class="summary-hint">Accounts &amp; reset &bull; Click to view</div>
