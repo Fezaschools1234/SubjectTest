@@ -55,16 +55,34 @@ SUBJECT_CHOICES = [
 
 
 class MCQItem(BaseModel):
-    question_text: str = Field(description="Clear academic multiple-choice question text.")
-    option_a: str = Field(description="Option A text without 'A.' prefix.")
-    option_b: str = Field(description="Option B text without 'B.' prefix.")
-    option_c: str = Field(description="Option C text without 'C.' prefix.")
-    option_d: str = Field(description="Option D text without 'D.' prefix.")
+    question_text: str = Field(
+        description="Clear academic multiple-choice question text. Use LaTeX like $x^2 + 2x + 1 = 0$ or $$\\frac{a}{b}$$ for math equations when needed."
+    )
+    diagram_svg: str | None = Field(
+        default=None,
+        description="Optional valid inline <svg viewBox='0 0 500 220' width='100%' style='max-width:520px;height:auto;' xmlns='http://www.w3.org/2000/svg'>...</svg> diagram (such as a logic circuit, direct memory mapping block diagram, or geometric/graph diagram) when the prompt or question asks for an image/diagram. Use null if no diagram is needed."
+    )
+    option_a: str = Field(description="Option A text without 'A.' prefix. May include LaTeX math.")
+    option_b: str = Field(description="Option B text without 'B.' prefix. May include LaTeX math.")
+    option_c: str = Field(description="Option C text without 'C.' prefix. May include LaTeX math.")
+    option_d: str = Field(description="Option D text without 'D.' prefix. May include LaTeX math.")
     correct_option: str = Field(description="Single uppercase letter: A, B, C, or D.")
 
 
 class GeneratedExamPaper(BaseModel):
     questions: list[MCQItem]
+
+
+def sanitize_svg(svg_str: str | None) -> str | None:
+    if not svg_str:
+        return None
+    cleaned = svg_str.strip()
+    cleaned = re.sub(r"^```(?:svg|xml|html)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = re.sub(r"<script\b[^>]*>.*?</script>", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"\son\w+\s*=\s*(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE)
+    match = re.search(r"<svg\b[^>]*>.*?</svg>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    return match.group(0) if match else None
 
 
 def normalize_level(value: str) -> str:
@@ -161,6 +179,7 @@ def init_db():
                         duration_minutes INTEGER NOT NULL,
                         num_questions INTEGER NOT NULL,
                         distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
+                        exam_prompt TEXT DEFAULT '',
                         source_notes TEXT NOT NULL,
                         shared_questions_json TEXT,
                         created_at TEXT NOT NULL
@@ -192,6 +211,7 @@ def init_db():
                 """)
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS class_levels TEXT DEFAULT 'FORM SIX'")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plain_password TEXT DEFAULT ''")
+                cur.execute("ALTER TABLE exams ADD COLUMN IF NOT EXISTS exam_prompt TEXT DEFAULT ''")
         else:
             cur = conn.cursor()
             cur.executescript("""
@@ -215,6 +235,7 @@ def init_db():
                     duration_minutes INTEGER NOT NULL,
                     num_questions INTEGER NOT NULL,
                     distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
+                    exam_prompt TEXT DEFAULT '',
                     source_notes TEXT NOT NULL,
                     shared_questions_json TEXT,
                     created_at TEXT NOT NULL,
@@ -251,11 +272,15 @@ def init_db():
                     FOREIGN KEY (student_id) REFERENCES users(id)
                 );
             """)
-            cols = [row[1] for row in cur.execute("PRAGMA table_info(users)").fetchall()]
-            if "class_levels" not in cols:
+            user_cols = [row[1] for row in cur.execute("PRAGMA table_info(users)").fetchall()]
+            if "class_levels" not in user_cols:
                 cur.execute("ALTER TABLE users ADD COLUMN class_levels TEXT DEFAULT 'FORM SIX'")
-            if "plain_password" not in cols:
+            if "plain_password" not in user_cols:
                 cur.execute("ALTER TABLE users ADD COLUMN plain_password TEXT DEFAULT ''")
+
+            exam_cols = [row[1] for row in cur.execute("PRAGMA table_info(exams)").fetchall()]
+            if "exam_prompt" not in exam_cols:
+                cur.execute("ALTER TABLE exams ADD COLUMN exam_prompt TEXT DEFAULT ''")
         conn.commit()
     finally:
         conn.close()
@@ -336,20 +361,34 @@ def extract_text_from_upload(file_storage) -> str:
     raise ValueError("Unsupported file format. Please upload a .pptx, .docx, or .pdf file.")
 
 
-def generate_questions_with_ai(notes: str, subject: str, level: str, count: int, variant_seed: str = "") -> list[dict]:
-    trimmed_notes = notes[:12000]
+def generate_questions_with_ai(
+    notes: str,
+    subject: str,
+    level: str,
+    count: int,
+    exam_prompt: str = "",
+    variant_seed: str = "",
+) -> list[dict]:
+    trimmed_notes = (notes or "")[:12000]
+    cleaned_prompt = (exam_prompt or "").strip()
 
     prompt = (
         f"You are an expert secondary school examiner writing strictly for the subject '{subject}' "
         f"at the '{level}' class level.\n"
         f"Generate exactly {count} high-quality, competence-based multiple-choice questions specifically "
-        f"assessing '{subject}' concepts grounded in the teacher's notes/sample questions below.\n"
+        f"assessing '{subject}' concepts.\n"
+        f"Teacher Custom Exam Instructions:\n"
+        f"{cleaned_prompt if cleaned_prompt else 'Create balanced analytical and application questions based on the provided material.'}\n\n"
         f"Rules:\n"
-        f"1. Every question and option must belong to '{subject}' at '{level}' level.\n"
-        f"2. Each question must have exactly 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
-        f"3. Include analytical and application questions, not just pure recall.\n"
-        f"4. {variant_seed}\n\n"
-        f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes}"
+        f"1. Follow the Teacher Custom Exam Instructions carefully, including any requests for diagrams/images "
+        f"(e.g., logic circuits, direct memory mapping diagrams, truth/addressing blocks) or mathematical equations.\n"
+        f"2. Whenever a question involves an image or diagram requested by the teacher or needed for clarity, "
+        f"provide a clean, well-labeled inline <svg> in `diagram_svg` with clear text labels, lines, shapes, "
+        f"and a visible viewBox (e.g. viewBox='0 0 520 230'). Otherwise set `diagram_svg` to null.\n"
+        f"3. Format mathematical equations cleanly using LaTeX ($...$ for inline or $$...$$ for display).\n"
+        f"4. Each question must have 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
+        f"5. {variant_seed}\n\n"
+        f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes if trimmed_notes else 'Use standard syllabus knowledge and the teacher prompt above.'}"
     )
 
     last_error = None
@@ -361,11 +400,16 @@ def generate_questions_with_ai(notes: str, subject: str, level: str, count: int,
                 config={
                     "response_mime_type": "application/json",
                     "response_schema": GeneratedExamPaper.model_json_schema(),
-                    "temperature": 0.75 if variant_seed else 0.4,
+                    "temperature": 0.75 if variant_seed else 0.45,
                 },
             )
             parsed = GeneratedExamPaper.model_validate_json(response.text)
-            return [q.model_dump() for q in parsed.questions[:count]]
+            items = []
+            for q in parsed.questions[:count]:
+                d = q.model_dump()
+                d["diagram_svg"] = sanitize_svg(d.get("diagram_svg"))
+                items.append(d)
+            return items
         except Exception as exc:
             last_error = exc
             err_str = str(exc)
@@ -588,6 +632,7 @@ def teacher_dashboard():
                 if distribution_mode not in ("same", "different"):
                     distribution_mode = "same"
 
+                exam_prompt = request.form.get("exam_prompt", "").strip()
                 typed_notes = request.form.get("source_notes", "").strip()
                 uploaded_file = request.files.get("notes_file")
 
@@ -603,20 +648,26 @@ def teacher_dashboard():
                     part for part in [extracted_notes, typed_notes] if part
                 ).strip()
 
-                if not combined_notes:
-                    raise ValueError("Please upload a .pptx, .docx, or .pdf file, or enter notes.")
+                if not combined_notes and not exam_prompt:
+                    raise ValueError("Please write a prompt in the exam prompt box, upload a file, or enter notes.")
 
                 shared_json = None
                 if distribution_mode == "same":
-                    questions = generate_questions_with_ai(combined_notes, subject, level, num_questions)
+                    questions = generate_questions_with_ai(
+                        combined_notes,
+                        subject,
+                        level,
+                        num_questions,
+                        exam_prompt=exam_prompt,
+                    )
                     shared_json = json.dumps(questions)
 
                 execute_sql(
                     conn,
                     """INSERT INTO exams
                        (teacher_id, title, subject, level, duration_minutes, num_questions,
-                        distribution_mode, source_notes, shared_questions_json, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        distribution_mode, exam_prompt, source_notes, shared_questions_json, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         session["user_id"],
                         title,
@@ -625,6 +676,7 @@ def teacher_dashboard():
                         duration_minutes,
                         num_questions,
                         distribution_mode,
+                        exam_prompt,
                         combined_notes,
                         shared_json,
                         datetime.now().strftime("%d %B, %Y %H:%M"),
@@ -664,7 +716,6 @@ def teacher_dashboard():
                ORDER BY full_name ASC""",
         )
 
-        # Build per-exam attempt and non-attempt summary
         all_submissions = query_all(
             conn,
             "SELECT exam_id, student_id FROM submissions",
@@ -720,3 +771,209 @@ def teacher_dashboard():
         all_class_levels=CLASS_LEVELS,
         subjects=teacher_subjects,
     )
+
+
+@app.route("/student")
+@login_required(role="student")
+def student_dashboard():
+    conn = get_db()
+    try:
+        student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = ""
+        if student:
+            student_class_raw = (student["class_levels"] if "class_levels" in student.keys() and student["class_levels"] else "") or ""
+        if not student_class_raw:
+            student_class_raw = session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
+
+        all_exams = query_all(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name,
+                      s.score AS my_score, s.total_marks AS my_total, s.submitted_at
+               FROM exams e
+               JOIN users u ON e.teacher_id = u.id
+               LEFT JOIN submissions s ON s.exam_id = e.id AND s.student_id = ?
+               ORDER BY e.id DESC""",
+            (session["user_id"],),
+        )
+        level_exams = []
+        for e in all_exams:
+            if student_class_norm and normalize_level(e["level"]) == student_class_norm:
+                row = dict(e)
+                if e["my_score"] is not None:
+                    row["my_percentage"] = calc_percentage(e["my_score"], e["my_total"])
+                else:
+                    row["my_percentage"] = None
+                level_exams.append(row)
+
+        unattempted_exams = [e for e in level_exams if e["my_score"] is None]
+        attempted_exams = [e for e in level_exams if e["my_score"] is not None]
+
+        unattempted_subjects = []
+        for e in unattempted_exams:
+            subj = normalize_subject(e["subject"])
+            if subj and subj not in unattempted_subjects:
+                unattempted_subjects.append(subj)
+    finally:
+        conn.close()
+
+    return render_template(
+        "student_dashboard.html",
+        exams=level_exams,
+        unattempted_exams=unattempted_exams,
+        attempted_exams=attempted_exams,
+        unattempted_subjects=unattempted_subjects,
+        student_class=student_class_norm,
+    )
+
+
+@app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
+@login_required(role="student")
+def take_exam(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name
+               FROM exams e JOIN users u ON e.teacher_id = u.id
+               WHERE e.id = ?""",
+            (exam_id,),
+        )
+
+        if not exam:
+            flash("Exam paper not found.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        student = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = (student["class_levels"] if student and "class_levels" in student.keys() else "") or session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
+        if normalize_level(exam["level"]) != student_class_norm:
+            flash(f"This exam is restricted to {exam['level']} students only.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        existing_sub = query_one(
+            conn,
+            "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        saved_prompt = exam["exam_prompt"] if "exam_prompt" in exam.keys() and exam["exam_prompt"] else ""
+
+        if exam["distribution_mode"] == "same":
+            raw_questions = json.loads(exam["shared_questions_json"])
+        else:
+            variant = query_one(
+                conn,
+                "SELECT questions_json FROM student_exam_variants WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if variant:
+                raw_questions = json.loads(variant["questions_json"])
+            else:
+                seed_instruction = (
+                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
+                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
+                    f"is distinct from other students' papers while testing the exact same syllabus concepts."
+                )
+                raw_questions = generate_questions_with_ai(
+                    exam["source_notes"],
+                    exam["subject"],
+                    exam["level"],
+                    exam["num_questions"],
+                    exam_prompt=saved_prompt,
+                    variant_seed=seed_instruction,
+                )
+                execute_sql(
+                    conn,
+                    "INSERT INTO student_exam_variants (exam_id, student_id, questions_json) VALUES (?, ?, ?)",
+                    (exam_id, session["user_id"], json.dumps(raw_questions)),
+                )
+                conn.commit()
+
+        questions = []
+        for q in raw_questions:
+            item = dict(q)
+            item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+            questions.append(item)
+
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        duration_seconds = int(exam["duration_minutes"]) * 60
+
+        exam_sess = query_one(
+            conn,
+            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        if not existing_sub and not exam_sess:
+            execute_sql(
+                conn,
+                "INSERT INTO exam_sessions (exam_id, student_id, started_at_ts) VALUES (?, ?, ?)",
+                (exam_id, session["user_id"], now_ts),
+            )
+            conn.commit()
+            started_at_ts = now_ts
+        elif exam_sess:
+            started_at_ts = int(exam_sess["started_at_ts"])
+        else:
+            started_at_ts = now_ts
+
+        remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
+
+        if request.method == "POST" and not existing_sub:
+            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
+            score = 0
+            student_answers = {}
+            for idx, q in enumerate(questions):
+                chosen = request.form.get(f"q_{idx}", "")
+                student_answers[str(idx)] = chosen
+                if chosen == q["correct_option"]:
+                    score += 1
+
+            total_marks = len(questions)
+            pct = calc_percentage(score, total_marks)
+            execute_sql(
+                conn,
+                """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    exam_id,
+                    session["user_id"],
+                    score,
+                    total_marks,
+                    json.dumps(student_answers),
+                    datetime.now().strftime("%d %B, %Y %H:%M"),
+                ),
+            )
+            execute_sql(
+                conn,
+                "DELETE FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            conn.commit()
+
+            existing_sub = query_one(
+                conn,
+                "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if auto_submitted:
+                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks} ({pct}%).", "success")
+            else:
+                flash(f"Exam submitted! You scored {score} out of {total_marks} ({pct}%). Marks sent to your teacher.", "success")
+    finally:
+        conn.close()
+
+    return render_template(
+        "take_exam.html",
+        exam=exam,
+        questions=questions,
+        submission=existing_sub,
+        remaining_seconds=remaining_seconds,
+        today_date=datetime.now().strftime("%dth %B, %Y"),
+    )
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
