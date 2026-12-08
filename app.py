@@ -663,6 +663,49 @@ def teacher_dashboard():
                WHERE role = 'student'
                ORDER BY full_name ASC""",
         )
+
+        # Build per-exam attempt and non-attempt summary
+        all_submissions = query_all(
+            conn,
+            "SELECT exam_id, student_id FROM submissions",
+        )
+        submitted_by_exam = {}
+        for sub in all_submissions:
+            submitted_by_exam.setdefault(sub["exam_id"], set()).add(sub["student_id"])
+
+        exam_summaries = []
+        non_attempted_rows = []
+        for ex in exams:
+            ex_level_norm = normalize_level(ex["level"])
+            eligible_students = [
+                st for st in students
+                if normalize_level(st["class_levels"] or "") == ex_level_norm
+            ]
+            attempted_ids = submitted_by_exam.get(ex["id"], set())
+            attempted_students = [st for st in eligible_students if st["id"] in attempted_ids]
+            not_attempted_students = [st for st in eligible_students if st["id"] not in attempted_ids]
+
+            exam_summaries.append({
+                "exam_id": ex["id"],
+                "title": ex["title"],
+                "subject": ex["subject"],
+                "level": ex["level"],
+                "eligible_count": len(eligible_students),
+                "attempted_count": len(attempted_students),
+                "not_attempted_count": len(not_attempted_students),
+                "not_attempted_names": [st["full_name"] for st in not_attempted_students],
+            })
+
+            for st in not_attempted_students:
+                non_attempted_rows.append({
+                    "exam_id": ex["id"],
+                    "exam_title": ex["title"],
+                    "subject": ex["subject"],
+                    "level": ex["level"],
+                    "student_name": st["full_name"],
+                    "student_email": st["email"],
+                    "student_class": st["class_levels"],
+                })
     finally:
         conn.close()
 
@@ -671,204 +714,9 @@ def teacher_dashboard():
         exams=exams,
         results=results,
         students=students,
+        exam_summaries=exam_summaries,
+        non_attempted_rows=non_attempted_rows,
         class_levels=available_levels,
         all_class_levels=CLASS_LEVELS,
         subjects=teacher_subjects,
     )
-
-
-@app.route("/student")
-@login_required(role="student")
-def student_dashboard():
-    conn = get_db()
-    try:
-        student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
-        student_class_raw = ""
-        if student:
-            student_class_raw = (student["class_levels"] if "class_levels" in student.keys() and student["class_levels"] else "") or ""
-        if not student_class_raw:
-            student_class_raw = session.get("class_levels", "")
-        student_class_norm = normalize_level(student_class_raw)
-
-        all_exams = query_all(
-            conn,
-            """SELECT e.*, u.full_name AS teacher_name,
-                      s.score AS my_score, s.total_marks AS my_total, s.submitted_at
-               FROM exams e
-               JOIN users u ON e.teacher_id = u.id
-               LEFT JOIN submissions s ON s.exam_id = e.id AND s.student_id = ?
-               ORDER BY e.id DESC""",
-            (session["user_id"],),
-        )
-        level_exams = []
-        for e in all_exams:
-            if student_class_norm and normalize_level(e["level"]) == student_class_norm:
-                row = dict(e)
-                if e["my_score"] is not None:
-                    row["my_percentage"] = calc_percentage(e["my_score"], e["my_total"])
-                else:
-                    row["my_percentage"] = None
-                level_exams.append(row)
-
-        unattempted_exams = [e for e in level_exams if e["my_score"] is None]
-        attempted_exams = [e for e in level_exams if e["my_score"] is not None]
-
-        unattempted_subjects = []
-        for e in unattempted_exams:
-            subj = normalize_subject(e["subject"])
-            if subj and subj not in unattempted_subjects:
-                unattempted_subjects.append(subj)
-    finally:
-        conn.close()
-
-    return render_template(
-        "student_dashboard.html",
-        exams=level_exams,
-        unattempted_exams=unattempted_exams,
-        attempted_exams=attempted_exams,
-        unattempted_subjects=unattempted_subjects,
-        student_class=student_class_norm,
-    )
-
-
-@app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
-@login_required(role="student")
-def take_exam(exam_id):
-    conn = get_db()
-    try:
-        exam = query_one(
-            conn,
-            """SELECT e.*, u.full_name AS teacher_name
-               FROM exams e JOIN users u ON e.teacher_id = u.id
-               WHERE e.id = ?""",
-            (exam_id,),
-        )
-
-        if not exam:
-            flash("Exam paper not found.", "error")
-            return redirect(url_for("student_dashboard"))
-
-        student = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (session["user_id"],))
-        student_class_raw = (student["class_levels"] if student and "class_levels" in student.keys() else "") or session.get("class_levels", "")
-        student_class_norm = normalize_level(student_class_raw)
-        if normalize_level(exam["level"]) != student_class_norm:
-            flash(f"This exam is restricted to {exam['level']} students only.", "error")
-            return redirect(url_for("student_dashboard"))
-
-        existing_sub = query_one(
-            conn,
-            "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
-            (exam_id, session["user_id"]),
-        )
-
-        if exam["distribution_mode"] == "same":
-            questions = json.loads(exam["shared_questions_json"])
-        else:
-            variant = query_one(
-                conn,
-                "SELECT questions_json FROM student_exam_variants WHERE exam_id = ? AND student_id = ?",
-                (exam_id, session["user_id"]),
-            )
-            if variant:
-                questions = json.loads(variant["questions_json"])
-            else:
-                seed_instruction = (
-                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
-                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
-                    f"is distinct from other students' papers while testing the exact same syllabus concepts."
-                )
-                questions = generate_questions_with_ai(
-                    exam["source_notes"],
-                    exam["subject"],
-                    exam["level"],
-                    exam["num_questions"],
-                    variant_seed=seed_instruction,
-                )
-                execute_sql(
-                    conn,
-                    "INSERT INTO student_exam_variants (exam_id, student_id, questions_json) VALUES (?, ?, ?)",
-                    (exam_id, session["user_id"], json.dumps(questions)),
-                )
-                conn.commit()
-
-        now_ts = int(datetime.now(timezone.utc).timestamp())
-        duration_seconds = int(exam["duration_minutes"]) * 60
-
-        exam_sess = query_one(
-            conn,
-            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
-            (exam_id, session["user_id"]),
-        )
-
-        if not existing_sub and not exam_sess:
-            execute_sql(
-                conn,
-                "INSERT INTO exam_sessions (exam_id, student_id, started_at_ts) VALUES (?, ?, ?)",
-                (exam_id, session["user_id"], now_ts),
-            )
-            conn.commit()
-            started_at_ts = now_ts
-        elif exam_sess:
-            started_at_ts = int(exam_sess["started_at_ts"])
-        else:
-            started_at_ts = now_ts
-
-        remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
-
-        if request.method == "POST" and not existing_sub:
-            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
-            score = 0
-            student_answers = {}
-            for idx, q in enumerate(questions):
-                chosen = request.form.get(f"q_{idx}", "")
-                student_answers[str(idx)] = chosen
-                if chosen == q["correct_option"]:
-                    score += 1
-
-            total_marks = len(questions)
-            pct = calc_percentage(score, total_marks)
-            execute_sql(
-                conn,
-                """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (
-                    exam_id,
-                    session["user_id"],
-                    score,
-                    total_marks,
-                    json.dumps(student_answers),
-                    datetime.now().strftime("%d %B, %Y %H:%M"),
-                ),
-            )
-            execute_sql(
-                conn,
-                "DELETE FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
-                (exam_id, session["user_id"]),
-            )
-            conn.commit()
-
-            existing_sub = query_one(
-                conn,
-                "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
-                (exam_id, session["user_id"]),
-            )
-            if auto_submitted:
-                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks} ({pct}%).", "success")
-            else:
-                flash(f"Exam submitted! You scored {score} out of {total_marks} ({pct}%). Marks sent to your teacher.", "success")
-    finally:
-        conn.close()
-
-    return render_template(
-        "take_exam.html",
-        exam=exam,
-        questions=questions,
-        submission=existing_sub,
-        remaining_seconds=remaining_seconds,
-        today_date=datetime.now().strftime("%dth %B, %Y"),
-    )
-
-
-if __name__ == "__main__":
-    init_db()
-    app.run(debug=True)
