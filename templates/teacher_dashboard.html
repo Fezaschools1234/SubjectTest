@@ -1,6 +1,18 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card">
+<div class="card" style="position: sticky; top: 8px; z-index: 20; background: #ffffff;">
+  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+    <strong style="margin-right: 6px;">Quick Jump:</strong>
+    <a class="btn" href="#create-test-section">Create Test</a>
+    <a class="btn" href="#attempt-summary-section">Attempt Summary</a>
+    <a class="btn" href="#non-attempted-section">Non-Attempted Tests</a>
+    <a class="btn" href="#published-exams-section">Published Exams</a>
+    <a class="btn" href="#results-section">See Results</a>
+    <a class="btn" href="#students-passwords-section">Students &amp; Passwords</a>
+  </div>
+</div>
+
+<div id="create-test-section" class="card">
   <h2>Teacher Dashboard — {{ session.get("full_name") }}</h2>
   <p>
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
@@ -48,7 +60,77 @@
   </form>
 </div>
 
-<div class="card">
+<div id="attempt-summary-section" class="card">
+  <h3>Test Attempt Summary (Attempted vs. Not Attempted)</h3>
+  {% if exam_summaries %}
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th>Test / Exam Title</th>
+          <th>Subject</th>
+          <th>Class Level</th>
+          <th>Eligible Students</th>
+          <th>Attempted</th>
+          <th>Not Attempted</th>
+          <th>Students Who Have Not Attempted</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in exam_summaries %}
+          <tr>
+            <td><strong>{{ s.title }}</strong></td>
+            <td>{{ s.subject }}</td>
+            <td>{{ s.level }}</td>
+            <td>{{ s.eligible_count }}</td>
+            <td><strong style="color: #15803d;">{{ s.attempted_count }}</strong></td>
+            <td><strong style="color: #b91c1c;">{{ s.not_attempted_count }}</strong></td>
+            <td>
+              {% if s.not_attempted_names %}
+                {{ s.not_attempted_names | join(", ") }}
+              {% else %}
+                <span>All eligible students attempted</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No test attempt summaries available yet.</p>
+  {% endif %}
+</div>
+
+<div id="non-attempted-section" class="card">
+  <h3>Non-Attempted Tests / Quizzes by Student</h3>
+  {% if non_attempted_rows %}
+    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th>Student Name</th>
+          <th>Email</th>
+          <th>Class Level</th>
+          <th>Pending Test / Quiz</th>
+          <th>Subject</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in non_attempted_rows %}
+          <tr>
+            <td><strong>{{ item.student_name }}</strong></td>
+            <td>{{ item.student_email }}</td>
+            <td>{{ item.student_class }}</td>
+            <td>{{ item.exam_title }}</td>
+            <td>{{ item.subject }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No pending non-attempted tests found for your exams.</p>
+  {% endif %}
+</div>
+
+<div id="published-exams-section" class="card">
   <h3>Published Exams</h3>
   {% if exams %}
     <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
@@ -82,7 +164,7 @@
   {% endif %}
 </div>
 
-<div class="card">
+<div id="results-section" class="card">
   <h3>Student Submissions &amp; Gradebook</h3>
   {% if results %}
     <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
@@ -118,7 +200,7 @@
   {% endif %}
 </div>
 
-<div class="card">
+<div id="students-passwords-section" class="card">
   <h3>Registered Students, Passwords &amp; Password Reset</h3>
   {% if students %}
     <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
