@@ -154,7 +154,6 @@
     <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}
   </p>
 
-  <!-- Color-Coded Summary Cards (Click any summary to display its area below) -->
   <div class="summary-grid" role="tablist" aria-label="Teacher Dashboard Sections">
     <button type="button" class="summary-card summary-card--create spa-trigger" data-target="panel-create" aria-controls="panel-create">
       <div class="summary-label">Create Assessment</div>
@@ -194,7 +193,6 @@
   </div>
 </div>
 
-<!-- Single-Page Display Area Below Summaries -->
 <div id="spa-stage" class="spa-stage">
   <div id="panel-create" class="spa-panel card">
     <div class="spa-panel-header">
@@ -231,6 +229,14 @@
         <option value="same">Same Questions for All Students in Selected Level</option>
         <option value="different">Unique Variant per Student in Selected Level</option>
       </select>
+
+      <label for="exam_prompt">Teacher Prompt (Describe Exam Type, Diagrams/Images, or Equations)</label>
+      <textarea
+        id="exam_prompt"
+        name="exam_prompt"
+        rows="4"
+        placeholder="Example: Include questions with diagrams of a logic circuit (AND/OR/NOT gates) and direct memory mapping blocks, plus mathematical equations such as quadratics, fractions, or cache address formulas."
+      ></textarea>
 
       <label for="notes_file">Upload Source Notes (.pptx, .docx, .pdf)</label>
       <input type="file" id="notes_file" name="notes_file" accept=".pptx,.docx,.pdf" />
