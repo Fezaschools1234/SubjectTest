@@ -586,22 +586,29 @@ def execute_python_snippet(code_text: str, stdin_data: str = "") -> str:
     def _timeout_handler(signum, frame):
         raise TimeoutError("Code execution timed out after 3 seconds.")
 
-    use_alarm = hasattr(signal, "SIGALRM")
-    if use_alarm:
-        signal.signal(signal.SIGALRM, _timeout_handler)
-        signal.alarm(3)
-
+    alarm_set = False
     orig_stdin = sys.stdin
     sys.stdin = StringIO(cleaned_stdin)
     try:
+        try:
+            if hasattr(signal, "SIGALRM"):
+                signal.signal(signal.SIGALRM, _timeout_handler)
+                signal.alarm(3)
+                alarm_set = True
+        except (ValueError, AttributeError):
+            alarm_set = False
+
         with contextlib.redirect_stdout(_Writer(stdout_buf)), contextlib.redirect_stderr(_Writer(stderr_buf)):
             exec(cleaned, exec_globals, {})
     except Exception as exc:
         stderr_buf.append(f"{type(exc).__name__}: {strip_null_bytes(str(exc))}")
     finally:
         sys.stdin = orig_stdin
-        if use_alarm:
-            signal.alarm(0)
+        if alarm_set:
+            try:
+                signal.alarm(0)
+            except (ValueError, AttributeError):
+                pass
 
     out_str = "".join(stdout_buf).strip()
     err_str = "".join(stderr_buf).strip()
@@ -938,40 +945,44 @@ def code_lab():
         now_str = datetime.now().strftime("%d %B, %Y %H:%M:%S")
 
         if request.method == "POST":
-            language = strip_null_bytes(request.form.get("language", "python")).strip().lower()
-            if language not in ("python", "cpp", "html"):
-                language = "python"
-            code_content = strip_null_bytes(request.form.get("code_content", ""))
-            stdin_input = strip_null_bytes(request.form.get("stdin_input", ""))
-            action = request.form.get("action", "run")
+            try:
+                language = strip_null_bytes(request.form.get("language", "python")).strip().lower()
+                if language not in ("python", "cpp", "html"):
+                    language = "python"
+                code_content = strip_null_bytes(request.form.get("code_content", ""))
+                stdin_input = strip_null_bytes(request.form.get("stdin_input", ""))
+                action = request.form.get("action", "run")
 
-            if language == "python" and action == "run":
-                output_text = execute_python_snippet(code_content, stdin_input=stdin_input)
-            elif language == "cpp" and action == "run":
-                output_text = execute_cpp_snippet(code_content, stdin_input=stdin_input)
-            elif language == "html":
-                output_text = "(Rendered live in HTML/CSS/JS preview panel)"
-            else:
-                existing_ws = query_one(conn, "SELECT last_output FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
-                output_text = existing_ws["last_output"] if existing_ws else ""
+                if language == "python" and action == "run":
+                    output_text = execute_python_snippet(code_content, stdin_input=stdin_input)
+                elif language == "cpp" and action == "run":
+                    output_text = execute_cpp_snippet(code_content, stdin_input=stdin_input)
+                elif language == "html":
+                    output_text = "(Rendered live in HTML/CSS/JS preview panel)"
+                else:
+                    existing_ws = query_one(conn, "SELECT last_output FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
+                    output_text = existing_ws["last_output"] if existing_ws else ""
 
-            existing = query_one(conn, "SELECT id FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
-            if existing:
-                execute_sql(
-                    conn,
-                    """UPDATE code_workspaces
-                       SET language = ?, code_content = ?, stdin_input = ?, last_output = ?, updated_at = ?
-                       WHERE user_id = ?""",
-                    (language, code_content, stdin_input, output_text, now_str, session["user_id"]),
-                )
-            else:
-                execute_sql(
-                    conn,
-                    """INSERT INTO code_workspaces (user_id, language, code_content, stdin_input, last_output, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
-                    (session["user_id"], language, code_content, stdin_input, output_text, now_str),
-                )
-            conn.commit()
+                existing = query_one(conn, "SELECT id FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
+                if existing:
+                    execute_sql(
+                        conn,
+                        """UPDATE code_workspaces
+                           SET language = ?, code_content = ?, stdin_input = ?, last_output = ?, updated_at = ?
+                           WHERE user_id = ?""",
+                        (language, code_content, stdin_input, output_text, now_str, session["user_id"]),
+                    )
+                else:
+                    execute_sql(
+                        conn,
+                        """INSERT INTO code_workspaces (user_id, language, code_content, stdin_input, last_output, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?)""",
+                        (session["user_id"], language, code_content, stdin_input, output_text, now_str),
+                    )
+                conn.commit()
+            except Exception as exc:
+                conn.rollback()
+                flash(f"Error running code: {strip_null_bytes(str(exc))}", "error")
 
         workspace = query_one(conn, "SELECT * FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
         student_workspaces = []
@@ -1318,323 +1329,4 @@ def teacher_dashboard():
                 "exam_id": ex["id"],
                 "title": ex["title"],
                 "subject": ex["subject"],
-                "level": ex["level"],
-                "eligible_count": len(eligible_students),
-                "attempted_count": len(attempted_students),
-                "not_attempted_count": len(not_attempted_students),
-                "not_attempted_names": [st["full_name"] for st in not_attempted_students],
-            })
-
-            for st in not_attempted_students:
-                non_attempted_rows.append({
-                    "exam_id": ex["id"],
-                    "exam_title": ex["title"],
-                    "subject": ex["subject"],
-                    "level": ex["level"],
-                    "student_name": st["full_name"],
-                    "student_email": st["email"],
-                    "student_class": st["class_levels"],
-                })
-    finally:
-        conn.close()
-
-    return render_template(
-        "teacher_dashboard.html",
-        exams=exams,
-        results=results,
-        students=students,
-        exam_summaries=exam_summaries,
-        non_attempted_rows=non_attempted_rows,
-        class_levels=available_levels,
-        all_class_levels=CLASS_LEVELS,
-        subjects=teacher_subjects,
-    )
-
-
-@app.route("/teacher/exam/<int:exam_id>/preview")
-@login_required(role="teacher")
-def preview_exam(exam_id):
-    conn = get_db()
-    try:
-        exam = query_one(
-            conn,
-            "SELECT * FROM exams WHERE id = ? AND teacher_id = ?",
-            (exam_id, session["user_id"]),
-        )
-        if not exam:
-            flash("Exam not found or you do not have permission to view it.", "error")
-            return redirect(url_for("teacher_dashboard"))
-
-        questions = []
-        if exam["shared_questions_json"]:
-            raw_questions = json.loads(strip_null_bytes(exam["shared_questions_json"]))
-            for q in raw_questions:
-                item = dict(q)
-                item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
-                questions.append(item)
-        else:
-            variants = query_all(
-                conn,
-                """SELECT v.questions_json, u.full_name AS student_name
-                   FROM student_exam_variants v
-                   JOIN users u ON v.student_id = u.id
-                   WHERE v.exam_id = ?
-                   ORDER BY u.full_name ASC""",
-                (exam_id,),
-            )
-            if variants:
-                raw_questions = json.loads(strip_null_bytes(variants[0]["questions_json"]))
-                for q in raw_questions:
-                    item = dict(q)
-                    item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
-                    questions.append(item)
-            elif strip_null_bytes(exam["source_notes"]) or strip_null_bytes(exam["exam_prompt"] or ""):
-                generated = generate_questions_with_ai(
-                    exam["source_notes"],
-                    exam["subject"],
-                    exam["level"],
-                    exam["num_questions"],
-                    exam_prompt=exam["exam_prompt"] if "exam_prompt" in exam.keys() else "",
-                )
-                shared_json = strip_null_bytes(json.dumps(generated))
-                execute_sql(
-                    conn,
-                    "UPDATE exams SET shared_questions_json = ? WHERE id = ?",
-                    (shared_json, exam_id),
-                )
-                conn.commit()
-                for q in generated:
-                    item = dict(q)
-                    item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
-                    questions.append(item)
-    finally:
-        conn.close()
-
-    return render_template(
-        "preview_exam.html",
-        exam=exam,
-        questions=questions,
-    )
-
-
-@app.route("/student")
-@login_required(role="student")
-def student_dashboard():
-    conn = get_db()
-    try:
-        student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
-        student_class_raw = ""
-        if student:
-            student_class_raw = (student["class_levels"] if "class_levels" in student.keys() and student["class_levels"] else "") or ""
-        if not student_class_raw:
-            student_class_raw = session.get("class_levels", "")
-        student_class_norm = normalize_level(student_class_raw)
-
-        all_exams = query_all(
-            conn,
-            """SELECT e.*, u.full_name AS teacher_name,
-                      s.score AS my_score, s.total_marks AS my_total, s.submitted_at
-               FROM exams e
-               JOIN users u ON e.teacher_id = u.id
-               LEFT JOIN submissions s ON s.exam_id = e.id AND s.student_id = ?
-               ORDER BY e.id DESC""",
-            (session["user_id"],),
-        )
-        level_exams = []
-        for e in all_exams:
-            if student_class_norm and normalize_level(e["level"]) == student_class_norm:
-                row = dict(e)
-                if e["my_score"] is not None:
-                    row["my_percentage"] = calc_percentage(e["my_score"], e["my_total"])
-                else:
-                    row["my_percentage"] = None
-                level_exams.append(row)
-
-        unattempted_exams = [e for e in level_exams if e["my_score"] is None]
-        attempted_exams = [e for e in level_exams if e["my_score"] is not None]
-
-        unattempted_subjects = []
-        for e in unattempted_exams:
-            subj = normalize_subject(e["subject"])
-            if subj and subj not in unattempted_subjects:
-                unattempted_subjects.append(subj)
-    finally:
-        conn.close()
-
-    return render_template(
-        "student_dashboard.html",
-        exams=level_exams,
-        unattempted_exams=unattempted_exams,
-        attempted_exams=attempted_exams,
-        unattempted_subjects=unattempted_subjects,
-        student_class=student_class_norm,
-    )
-
-
-@app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
-@login_required(role="student")
-def take_exam(exam_id):
-    conn = get_db()
-    try:
-        init_live_tables(conn)
-        exam = query_one(
-            conn,
-            """SELECT e.*, u.full_name AS teacher_name
-               FROM exams e JOIN users u ON e.teacher_id = u.id
-               WHERE e.id = ?""",
-            (exam_id,),
-        )
-
-        if not exam:
-            flash("Exam paper not found.", "error")
-            return redirect(url_for("student_dashboard"))
-
-        student = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (session["user_id"],))
-        student_class_raw = (student["class_levels"] if student and "class_levels" in student.keys() else "") or session.get("class_levels", "")
-        student_class_norm = normalize_level(student_class_raw)
-        if normalize_level(exam["level"]) != student_class_norm:
-            flash(f"This exam is restricted to {exam['level']} students only.", "error")
-            return redirect(url_for("student_dashboard"))
-
-        existing_sub = query_one(
-            conn,
-            "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
-            (exam_id, session["user_id"]),
-        )
-
-        saved_prompt = exam["exam_prompt"] if "exam_prompt" in exam.keys() and exam["exam_prompt"] else ""
-
-        if exam["distribution_mode"] == "same":
-            raw_questions = json.loads(strip_null_bytes(exam["shared_questions_json"]))
-        else:
-            variant = query_one(
-                conn,
-                "SELECT questions_json FROM student_exam_variants WHERE exam_id = ? AND student_id = ?",
-                (exam_id, session["user_id"]),
-            )
-            if variant:
-                raw_questions = json.loads(strip_null_bytes(variant["questions_json"]))
-            else:
-                seed_instruction = (
-                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
-                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
-                    f"is distinct from other students' papers while testing the exact same syllabus concepts."
-                )
-                raw_questions = generate_questions_with_ai(
-                    exam["source_notes"],
-                    exam["subject"],
-                    exam["level"],
-                    exam["num_questions"],
-                    exam_prompt=saved_prompt,
-                    variant_seed=seed_instruction,
-                )
-                execute_sql(
-                    conn,
-                    "INSERT INTO student_exam_variants (exam_id, student_id, questions_json) VALUES (?, ?, ?)",
-                    (exam_id, session["user_id"], strip_null_bytes(json.dumps(raw_questions))),
-                )
-                conn.commit()
-
-        questions = []
-        for q in raw_questions:
-            item = dict(q)
-            qtype = (item.get("question_type") or "mcq").strip().lower()
-            item["question_type"] = "code" if qtype == "code" else "mcq"
-            item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
-            questions.append(item)
-
-        now_ts = int(datetime.now(timezone.utc).timestamp())
-        duration_seconds = int(exam["duration_minutes"]) * 60
-
-        exam_sess = query_one(
-            conn,
-            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
-            (exam_id, session["user_id"]),
-        )
-
-        if not existing_sub and not exam_sess:
-            execute_sql(
-                conn,
-                "INSERT INTO exam_sessions (exam_id, student_id, started_at_ts) VALUES (?, ?, ?)",
-                (exam_id, session["user_id"], now_ts),
-            )
-            conn.commit()
-            started_at_ts = now_ts
-        elif exam_sess:
-            started_at_ts = int(exam_sess["started_at_ts"])
-        else:
-            started_at_ts = now_ts
-
-        remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
-
-        if request.method == "POST" and not existing_sub:
-            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
-            score = 0
-            gradable_count = 0
-            student_answers = {}
-            for idx, q in enumerate(questions):
-                if q["question_type"] == "code":
-                    code_val = strip_null_bytes(request.form.get(f"q_code_{idx}", ""))
-                    student_answers[str(idx)] = code_val
-                else:
-                    gradable_count += 1
-                    chosen = strip_null_bytes(request.form.get(f"q_{idx}", ""))
-                    student_answers[str(idx)] = chosen
-                    if chosen == q.get("correct_option"):
-                        score += 1
-
-            total_marks = gradable_count if gradable_count > 0 else len(questions)
-            pct = calc_percentage(score, total_marks)
-            now_display = datetime.now().strftime("%d %B, %Y %H:%M")
-            execute_sql(
-                conn,
-                """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (
-                    exam_id,
-                    session["user_id"],
-                    score,
-                    total_marks,
-                    strip_null_bytes(json.dumps(student_answers)),
-                    now_display,
-                ),
-            )
-            execute_sql(
-                conn,
-                "DELETE FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
-                (exam_id, session["user_id"]),
-            )
-            execute_sql(
-                conn,
-                """UPDATE live_exam_progress
-                   SET answers_json = ?, status = 'submitted', updated_at = ?
-                   WHERE exam_id = ? AND student_id = ?""",
-                (strip_null_bytes(json.dumps(student_answers)), now_display, exam_id, session["user_id"]),
-            )
-            conn.commit()
-
-            existing_sub = query_one(
-                conn,
-                "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
-                (exam_id, session["user_id"]),
-            )
-            if auto_submitted:
-                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks} ({pct}%).", "success")
-            else:
-                flash(f"Exam submitted! You scored {score} out of {total_marks} ({pct}%). Marks sent to your teacher.", "success")
-    finally:
-        conn.close()
-
-    return render_template(
-        "take_exam.html",
-        exam=exam,
-        questions=questions,
-        submission=existing_sub,
-        remaining_seconds=remaining_seconds,
-        today_date=datetime.now().strftime("%dth %B, %Y"),
-    )
-
-
-if __name__ == "__main__":
-    init_db()
-    app.run(debug=True)
+                "level
