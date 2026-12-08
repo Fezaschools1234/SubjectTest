@@ -113,9 +113,23 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
     padding-bottom: 10px;
     margin-bottom: 14px;
     border-bottom: 1px solid #e2e8f0;
+  }
+
+  .panel-toolbar {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    padding: 12px;
+    margin-bottom: 14px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
   }
 
   .spa-close-pill {
@@ -149,12 +163,7 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
     <h2 style="margin: 0;">Teacher Dashboard — {{ session.get("full_name") }}</h2>
-    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-      <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
-      <a id="export-excel-link" href="{{ url_for('export_results_excel') }}" class="btn" style="text-decoration: none; background: #15803d; color: #fff;">
-        Export Scores (.xlsx)
-      </a>
-    </div>
+    <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
   </div>
   <p style="margin-top: 8px;">
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
@@ -198,37 +207,6 @@
       <div class="summary-value">{{ students | length }}</div>
       <div class="summary-hint">Accounts &amp; reset &bull; Click to view</div>
     </button>
-  </div>
-</div>
-
-<div class="card" style="background: #f8fafc;">
-  <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;">
-    <div style="min-width: 170px;">
-      <label for="filter-subject" style="font-size: 0.8rem; font-weight: 700;">Filter by Subject</label>
-      <select id="filter-subject" style="margin: 0;">
-        <option value="">All Subjects</option>
-        {% for subj in subjects %}
-          <option value="{{ subj }}">{{ subj }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div style="min-width: 170px;">
-      <label for="filter-level" style="font-size: 0.8rem; font-weight: 700;">Filter by Class Level</label>
-      <select id="filter-level" style="margin: 0;">
-        <option value="">All Levels</option>
-        {% for lvl in class_levels %}
-          <option value="{{ lvl }}">{{ lvl }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div style="flex: 1; min-width: 200px;">
-      <label for="filter-search" style="font-size: 0.8rem; font-weight: 700;">Search Exam or Student</label>
-      <input type="text" id="filter-search" placeholder="Type exam title or student name..." style="margin: 0;" />
-    </div>
-
-    <button type="button" id="clear-filters-btn" class="btn" style="background: #64748b;">Clear Filters</button>
   </div>
 </div>
 
@@ -287,10 +265,35 @@
     </form>
   </div>
 
-  <div id="panel-summary" class="spa-panel card">
+  <div id="panel-summary" class="spa-panel card" data-panel-key="summary">
     <div class="spa-panel-header">
       <h3 style="margin: 0;">Test Attempt Summary (Attempted vs. Not Attempted)</h3>
       <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    <div class="panel-toolbar" data-toolbar-for="panel-summary" data-base-export="{{ url_for('export_section_excel', section='summary') }}">
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Subject</label>
+        <select class="panel-filter-subject" style="margin: 0;">
+          <option value="">All Subjects</option>
+          {% for subj in subjects %}<option value="{{ subj }}">{{ subj }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Class Level</label>
+        <select class="panel-filter-level" style="margin: 0;">
+          <option value="">All Levels</option>
+          {% for lvl in class_levels %}<option value="{{ lvl }}">{{ lvl }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="flex: 1; min-width: 180px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Search</label>
+        <input type="text" class="panel-filter-search" placeholder="Search exam or student..." style="margin: 0;" />
+      </div>
+      <button type="button" class="btn panel-clear-btn" style="background: #64748b;">Clear</button>
+      <a class="btn panel-export-btn" href="{{ url_for('export_section_excel', section='summary') }}" style="text-decoration: none; background: #15803d; color: #fff;">
+        Export Excel (.xlsx)
+      </a>
     </div>
 
     {% if exam_summaries %}
@@ -331,10 +334,35 @@
     {% endif %}
   </div>
 
-  <div id="panel-non-attempted" class="spa-panel card">
+  <div id="panel-non-attempted" class="spa-panel card" data-panel-key="non_attempted">
     <div class="spa-panel-header">
       <h3 style="margin: 0;">Non-Attempted Tests / Quizzes by Student</h3>
       <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    <div class="panel-toolbar" data-toolbar-for="panel-non-attempted" data-base-export="{{ url_for('export_section_excel', section='non_attempted') }}">
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Subject</label>
+        <select class="panel-filter-subject" style="margin: 0;">
+          <option value="">All Subjects</option>
+          {% for subj in subjects %}<option value="{{ subj }}">{{ subj }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Class Level</label>
+        <select class="panel-filter-level" style="margin: 0;">
+          <option value="">All Levels</option>
+          {% for lvl in class_levels %}<option value="{{ lvl }}">{{ lvl }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="flex: 1; min-width: 180px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Search</label>
+        <input type="text" class="panel-filter-search" placeholder="Search student or exam..." style="margin: 0;" />
+      </div>
+      <button type="button" class="btn panel-clear-btn" style="background: #64748b;">Clear</button>
+      <a class="btn panel-export-btn" href="{{ url_for('export_section_excel', section='non_attempted') }}" style="text-decoration: none; background: #15803d; color: #fff;">
+        Export Excel (.xlsx)
+      </a>
     </div>
 
     {% if non_attempted_rows %}
@@ -365,10 +393,35 @@
     {% endif %}
   </div>
 
-  <div id="panel-exams" class="spa-panel card">
+  <div id="panel-exams" class="spa-panel card" data-panel-key="exams">
     <div class="spa-panel-header">
       <h3 style="margin: 0;">Published Exams</h3>
       <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    <div class="panel-toolbar" data-toolbar-for="panel-exams" data-base-export="{{ url_for('export_section_excel', section='exams') }}">
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Subject</label>
+        <select class="panel-filter-subject" style="margin: 0;">
+          <option value="">All Subjects</option>
+          {% for subj in subjects %}<option value="{{ subj }}">{{ subj }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Class Level</label>
+        <select class="panel-filter-level" style="margin: 0;">
+          <option value="">All Levels</option>
+          {% for lvl in class_levels %}<option value="{{ lvl }}">{{ lvl }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="flex: 1; min-width: 180px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Search</label>
+        <input type="text" class="panel-filter-search" placeholder="Search exam title..." style="margin: 0;" />
+      </div>
+      <button type="button" class="btn panel-clear-btn" style="background: #64748b;">Clear</button>
+      <a class="btn panel-export-btn" href="{{ url_for('export_section_excel', section='exams') }}" style="text-decoration: none; background: #15803d; color: #fff;">
+        Export Excel (.xlsx)
+      </a>
     </div>
 
     {% if exams %}
@@ -422,15 +475,35 @@
     {% endif %}
   </div>
 
-  <div id="panel-results" class="spa-panel card">
+  <div id="panel-results" class="spa-panel card" data-panel-key="results">
     <div class="spa-panel-header">
       <h3 style="margin: 0;">Student Submissions &amp; Gradebook</h3>
-      <div style="display: flex; gap: 8px; align-items: center;">
-        <a id="panel-export-excel-link" href="{{ url_for('export_results_excel') }}" class="btn" style="text-decoration: none; padding: 6px 12px; background: #15803d; color: #fff;">
-          Export Excel (.xlsx)
-        </a>
-        <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    <div class="panel-toolbar" data-toolbar-for="panel-results" data-base-export="{{ url_for('export_section_excel', section='results') }}">
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Subject</label>
+        <select class="panel-filter-subject" style="margin: 0;">
+          <option value="">All Subjects</option>
+          {% for subj in subjects %}<option value="{{ subj }}">{{ subj }}</option>{% endfor %}
+        </select>
       </div>
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Class Level</label>
+        <select class="panel-filter-level" style="margin: 0;">
+          <option value="">All Levels</option>
+          {% for lvl in class_levels %}<option value="{{ lvl }}">{{ lvl }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="flex: 1; min-width: 180px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Search</label>
+        <input type="text" class="panel-filter-search" placeholder="Search student or exam..." style="margin: 0;" />
+      </div>
+      <button type="button" class="btn panel-clear-btn" style="background: #64748b;">Clear</button>
+      <a class="btn panel-export-btn" href="{{ url_for('export_section_excel', section='results') }}" style="text-decoration: none; background: #15803d; color: #fff;">
+        Export Excel (.xlsx)
+      </a>
     </div>
 
     {% if results %}
@@ -467,10 +540,28 @@
     {% endif %}
   </div>
 
-  <div id="panel-students" class="spa-panel card">
+  <div id="panel-students" class="spa-panel card" data-panel-key="students">
     <div class="spa-panel-header">
       <h3 style="margin: 0;">Registered Students, Passwords &amp; Password Reset</h3>
       <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    <div class="panel-toolbar" data-toolbar-for="panel-students" data-base-export="{{ url_for('export_section_excel', section='students') }}">
+      <div style="min-width: 155px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Class Level</label>
+        <select class="panel-filter-level" style="margin: 0;">
+          <option value="">All Levels</option>
+          {% for lvl in class_levels %}<option value="{{ lvl }}">{{ lvl }}</option>{% endfor %}
+        </select>
+      </div>
+      <div style="flex: 1; min-width: 180px;">
+        <label style="font-size: 0.78rem; font-weight: 700;">Search</label>
+        <input type="text" class="panel-filter-search" placeholder="Search student name or email..." style="margin: 0;" />
+      </div>
+      <button type="button" class="btn panel-clear-btn" style="background: #64748b;">Clear</button>
+      <a class="btn panel-export-btn" href="{{ url_for('export_section_excel', section='students') }}" style="text-decoration: none; background: #15803d; color: #fff;">
+        Export Excel (.xlsx)
+      </a>
     </div>
 
     {% if students %}
@@ -570,58 +661,56 @@
       btn.addEventListener("click", closeAllPanels);
     });
 
-    const subjSelect = document.getElementById("filter-subject");
-    const lvlSelect = document.getElementById("filter-level");
-    const searchInput = document.getElementById("filter-search");
-    const clearBtn = document.getElementById("clear-filters-btn");
-    const excelLinks = [
-      document.getElementById("export-excel-link"),
-      document.getElementById("panel-export-excel-link")
-    ].filter(Boolean);
-    const baseExcelUrl = "{{ url_for('export_results_excel') }}";
+    document.querySelectorAll(".panel-toolbar").forEach((toolbar) => {
+      const panelId = toolbar.getAttribute("data-toolbar-for");
+      const panel = document.getElementById(panelId);
+      if (!panel) return;
 
-    function updateExcelHref() {
-      const params = new URLSearchParams();
-      if (subjSelect && subjSelect.value) params.set("subject", subjSelect.value);
-      if (lvlSelect && lvlSelect.value) params.set("level", lvlSelect.value);
-      if (searchInput && searchInput.value.trim()) {
-        params.set("student", searchInput.value.trim());
-        params.set("exam", searchInput.value.trim());
+      const subjSelect = toolbar.querySelector(".panel-filter-subject");
+      const lvlSelect = toolbar.querySelector(".panel-filter-level");
+      const searchInput = toolbar.querySelector(".panel-filter-search");
+      const clearBtn = toolbar.querySelector(".panel-clear-btn");
+      const exportBtn = toolbar.querySelector(".panel-export-btn");
+      const baseExportUrl = toolbar.getAttribute("data-base-export");
+
+      function syncExportLink() {
+        if (!exportBtn || !baseExportUrl) return;
+        const params = new URLSearchParams();
+        if (subjSelect && subjSelect.value) params.set("subject", subjSelect.value);
+        if (lvlSelect && lvlSelect.value) params.set("level", lvlSelect.value);
+        if (searchInput && searchInput.value.trim()) params.set("q", searchInput.value.trim());
+        const qs = params.toString();
+        exportBtn.href = qs ? `${baseExportUrl}?${qs}` : baseExportUrl;
       }
-      const qs = params.toString();
-      const fullUrl = qs ? `${baseExcelUrl}?${qs}` : baseExcelUrl;
-      excelLinks.forEach((link) => {
-        link.href = fullUrl;
-      });
-    }
 
-    function applyFilters() {
-      const subj = (subjSelect ? subjSelect.value : "").toLowerCase();
-      const lvl = (lvlSelect ? lvlSelect.value : "").toLowerCase();
-      const q = (searchInput ? searchInput.value : "").trim().toLowerCase();
+      function filterPanelRows() {
+        const subj = (subjSelect ? subjSelect.value : "").toLowerCase();
+        const lvl = (lvlSelect ? lvlSelect.value : "").toLowerCase();
+        const q = (searchInput ? searchInput.value : "").trim().toLowerCase();
 
-      document.querySelectorAll(".spa-panel table tbody tr").forEach((row) => {
-        const text = row.textContent.toLowerCase();
-        const matchesSubj = !subj || text.includes(subj);
-        const matchesLvl = !lvl || text.includes(lvl);
-        const matchesSearch = !q || text.includes(q);
-        row.style.display = (matchesSubj && matchesLvl && matchesSearch) ? "" : "none";
-      });
+        panel.querySelectorAll("table tbody tr").forEach((row) => {
+          const text = row.textContent.toLowerCase();
+          const okSubj = !subj || text.includes(subj);
+          const okLvl = !lvl || text.includes(lvl);
+          const okSearch = !q || text.includes(q);
+          row.style.display = (okSubj && okLvl && okSearch) ? "" : "none";
+        });
 
-      updateExcelHref();
-    }
+        syncExportLink();
+      }
 
-    if (subjSelect) subjSelect.addEventListener("change", applyFilters);
-    if (lvlSelect) lvlSelect.addEventListener("change", applyFilters);
-    if (searchInput) searchInput.addEventListener("input", applyFilters);
-    if (clearBtn) {
-      clearBtn.addEventListener("click", function () {
-        if (subjSelect) subjSelect.value = "";
-        if (lvlSelect) lvlSelect.value = "";
-        if (searchInput) searchInput.value = "";
-        applyFilters();
-      });
-    }
+      if (subjSelect) subjSelect.addEventListener("change", filterPanelRows);
+      if (lvlSelect) lvlSelect.addEventListener("change", filterPanelRows);
+      if (searchInput) searchInput.addEventListener("input", filterPanelRows);
+      if (clearBtn) {
+        clearBtn.addEventListener("click", function () {
+          if (subjSelect) subjSelect.value = "";
+          if (lvlSelect) lvlSelect.value = "";
+          if (searchInput) searchInput.value = "";
+          filterPanelRows();
+        });
+      }
+    });
   })();
 </script>
 {% endblock %}
