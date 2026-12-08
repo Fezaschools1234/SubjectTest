@@ -3,10 +3,12 @@ import re
 import json
 import time
 import random
+import signal
+import contextlib
 from io import BytesIO
 from datetime import datetime, timezone
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, session, flash
+from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from pydantic import BaseModel, Field
 from google import genai
@@ -181,6 +183,56 @@ def execute_sql(conn, sql, params=()):
         conn.execute(sql, params)
 
 
+def init_live_tables(conn):
+    if USE_POSTGRES:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS code_workspaces (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER UNIQUE NOT NULL REFERENCES users(id),
+                    language TEXT NOT NULL DEFAULT 'python',
+                    code_content TEXT NOT NULL DEFAULT '',
+                    last_output TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS live_exam_progress (
+                    id SERIAL PRIMARY KEY,
+                    exam_id INTEGER NOT NULL REFERENCES exams(id),
+                    student_id INTEGER NOT NULL REFERENCES users(id),
+                    answers_json TEXT NOT NULL DEFAULT '{}',
+                    answered_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'in_progress',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(exam_id, student_id)
+                );
+            """)
+    else:
+        cur = conn.cursor()
+        cur.executescript("""
+            CREATE TABLE IF NOT EXISTS code_workspaces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER UNIQUE NOT NULL,
+                language TEXT NOT NULL DEFAULT 'python',
+                code_content TEXT NOT NULL DEFAULT '',
+                last_output TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS live_exam_progress (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id INTEGER NOT NULL,
+                student_id INTEGER NOT NULL,
+                answers_json TEXT NOT NULL DEFAULT '{}',
+                answered_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'in_progress',
+                updated_at TEXT NOT NULL,
+                UNIQUE(exam_id, student_id),
+                FOREIGN KEY (exam_id) REFERENCES exams(id),
+                FOREIGN KEY (student_id) REFERENCES users(id)
+            );
+        """)
+
+
 def init_db():
     conn = get_db()
     try:
@@ -309,6 +361,8 @@ def init_db():
             exam_cols = [row[1] for row in cur.execute("PRAGMA table_info(exams)").fetchall()]
             if "exam_prompt" not in exam_cols:
                 cur.execute("ALTER TABLE exams ADD COLUMN exam_prompt TEXT DEFAULT ''")
+
+        init_live_tables(conn)
         conn.commit()
     finally:
         conn.close()
@@ -459,6 +513,65 @@ def generate_questions_with_ai(
             raise
 
     raise last_error
+
+
+def execute_python_snippet(code_text: str) -> str:
+    cleaned = strip_null_bytes(code_text)
+    if len(cleaned) > 15000:
+        return "Error: Code exceeds maximum length of 15,000 characters."
+
+    stdout_buf = []
+    stderr_buf = []
+
+    class _Writer:
+        def __init__(self, target):
+            self.target = target
+
+        def write(self, s):
+            if s:
+                self.target.append(strip_null_bytes(str(s)))
+
+        def flush(self):
+            pass
+
+    safe_builtins = {
+        "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
+        "chr": chr, "dict": dict, "divmod": divmod, "enumerate": enumerate,
+        "filter": filter, "float": float, "format": format, "hex": hex,
+        "int": int, "isinstance": isinstance, "len": len, "list": list,
+        "map": map, "max": max, "min": min, "oct": oct, "ord": ord,
+        "pow": pow, "print": print, "range": range, "repr": repr,
+        "reversed": reversed, "round": round, "set": set, "slice": slice,
+        "sorted": sorted, "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+        "__import__": __import__,
+    }
+    exec_globals = {"__builtins__": safe_builtins}
+
+    def _timeout_handler(signum, frame):
+        raise TimeoutError("Code execution timed out after 3 seconds.")
+
+    use_alarm = hasattr(signal, "SIGALRM")
+    if use_alarm:
+        signal.signal(signal.SIGALRM, _timeout_handler)
+        signal.alarm(3)
+
+    try:
+        with contextlib.redirect_stdout(_Writer(stdout_buf)), contextlib.redirect_stderr(_Writer(stderr_buf)):
+            exec(cleaned, exec_globals, {})
+    except Exception as exc:
+        stderr_buf.append(f"{type(exc).__name__}: {strip_null_bytes(str(exc))}")
+    finally:
+        if use_alarm:
+            signal.alarm(0)
+
+    out_str = "".join(stdout_buf).strip()
+    err_str = "".join(stderr_buf).strip()
+    combined = []
+    if out_str:
+        combined.append(out_str)
+    if err_str:
+        combined.append(f"[Stderr]\n{err_str}")
+    return "\n\n".join(combined) if combined else "(Program finished with no output)"
 
 
 @app.route("/")
@@ -640,6 +753,7 @@ def delete_exam(exam_id):
         execute_sql(conn, "DELETE FROM submissions WHERE exam_id = ?", (exam_id,))
         execute_sql(conn, "DELETE FROM exam_sessions WHERE exam_id = ?", (exam_id,))
         execute_sql(conn, "DELETE FROM student_exam_variants WHERE exam_id = ?", (exam_id,))
+        execute_sql(conn, "DELETE FROM live_exam_progress WHERE exam_id = ?", (exam_id,))
         execute_sql(conn, "DELETE FROM exams WHERE id = ? AND teacher_id = ?", (exam_id, session["user_id"]))
         conn.commit()
         flash(f"Exam '{exam['title']}' has been deleted.", "success")
@@ -670,6 +784,8 @@ def delete_student(student_id):
         execute_sql(conn, "DELETE FROM submissions WHERE student_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM exam_sessions WHERE student_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM student_exam_variants WHERE student_id = ?", (student_id,))
+        execute_sql(conn, "DELETE FROM live_exam_progress WHERE student_id = ?", (student_id,))
+        execute_sql(conn, "DELETE FROM code_workspaces WHERE user_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM users WHERE id = ? AND role = 'student'", (student_id,))
         conn.commit()
         flash(f"Student '{student['full_name']}' has been deleted.", "success")
@@ -686,6 +802,242 @@ def delete_student(student_id):
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+@app.route("/code-lab", methods=["GET", "POST"])
+@login_required()
+def code_lab():
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        now_str = datetime.now().strftime("%d %B, %Y %H:%M:%S")
+
+        if request.method == "POST":
+            language = strip_null_bytes(request.form.get("language", "python")).strip().lower()
+            if language not in ("python", "html"):
+                language = "python"
+            code_content = strip_null_bytes(request.form.get("code_content", ""))
+            action = request.form.get("action", "run")
+
+            if language == "python" and action == "run":
+                output_text = execute_python_snippet(code_content)
+            elif language == "html":
+                output_text = "(Rendered live in HTML/CSS/JS preview panel)"
+            else:
+                existing_ws = query_one(conn, "SELECT last_output FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
+                output_text = existing_ws["last_output"] if existing_ws else ""
+
+            existing = query_one(conn, "SELECT id FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
+            if existing:
+                execute_sql(
+                    conn,
+                    """UPDATE code_workspaces
+                       SET language = ?, code_content = ?, last_output = ?, updated_at = ?
+                       WHERE user_id = ?""",
+                    (language, code_content, output_text, now_str, session["user_id"]),
+                )
+            else:
+                execute_sql(
+                    conn,
+                    """INSERT INTO code_workspaces (user_id, language, code_content, last_output, updated_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (session["user_id"], language, code_content, output_text, now_str),
+                )
+            conn.commit()
+
+        workspace = query_one(conn, "SELECT * FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
+        student_workspaces = []
+        if session.get("role") == "teacher":
+            available_levels = get_teacher_available_levels(conn, session["user_id"])
+            rows = query_all(
+                conn,
+                """SELECT cw.*, u.full_name, u.email, u.class_levels
+                   FROM code_workspaces cw
+                   JOIN users u ON cw.user_id = u.id
+                   WHERE u.role = 'student'
+                   ORDER BY cw.updated_at DESC""",
+            )
+            student_workspaces = [
+                dict(r) for r in rows
+                if student_matches_teacher_levels(r["class_levels"], available_levels)
+            ]
+    finally:
+        conn.close()
+
+    default_code = (
+        workspace["code_content"]
+        if workspace
+        else "def greet(name):\n    return f'Hello, {name}!'\n\nprint(greet('Feza Scholar'))\n"
+    )
+    default_lang = workspace["language"] if workspace else "python"
+    default_output = workspace["last_output"] if workspace else ""
+
+    return render_template(
+        "code_lab.html",
+        language=default_lang,
+        code_content=default_code,
+        output_text=default_output,
+        updated_at=workspace["updated_at"] if workspace else "",
+        student_workspaces=student_workspaces,
+    )
+
+
+@app.route("/api/live-answer/<int:exam_id>", methods=["POST"])
+@login_required(role="student")
+def live_answer_sync(exam_id):
+    data = request.get_json(silent=True) or {}
+    answers = data.get("answers", {})
+    if not isinstance(answers, dict):
+        answers = {}
+
+    sanitized_answers = {}
+    answered_count = 0
+    for k, v in answers.items():
+        val = strip_null_bytes(str(v)).strip().upper()
+        if val in ("A", "B", "C", "D"):
+            sanitized_answers[str(k)] = val
+            answered_count += 1
+
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        now_str = datetime.now().strftime("%d %B, %Y %H:%M:%S")
+        existing = query_one(
+            conn,
+            "SELECT id FROM live_exam_progress WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        answers_json = strip_null_bytes(json.dumps(sanitized_answers))
+        if existing:
+            execute_sql(
+                conn,
+                """UPDATE live_exam_progress
+                   SET answers_json = ?, answered_count = ?, status = 'in_progress', updated_at = ?
+                   WHERE exam_id = ? AND student_id = ?""",
+                (answers_json, answered_count, now_str, exam_id, session["user_id"]),
+            )
+        else:
+            execute_sql(
+                conn,
+                """INSERT INTO live_exam_progress (exam_id, student_id, answers_json, answered_count, status, updated_at)
+                   VALUES (?, ?, ?, ?, 'in_progress', ?)""",
+                (exam_id, session["user_id"], answers_json, answered_count, now_str),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return jsonify({"ok": True, "answered_count": answered_count})
+
+
+@app.route("/teacher/live/<int:exam_id>")
+@login_required(role="teacher")
+def live_exam_monitor(exam_id):
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        exam = query_one(
+            conn,
+            "SELECT * FROM exams WHERE id = ? AND teacher_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        if not exam:
+            flash("Exam not found or unauthorized.", "error")
+            return redirect(url_for("teacher_dashboard"))
+    finally:
+        conn.close()
+
+    return render_template("live_monitor.html", exam=exam)
+
+
+@app.route("/api/live-activity/<int:exam_id>")
+@login_required(role="teacher")
+def api_live_activity(exam_id):
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        exam = query_one(
+            conn,
+            "SELECT * FROM exams WHERE id = ? AND teacher_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        if not exam:
+            return jsonify({"error": "Not found"}), 404
+
+        available_levels = get_teacher_available_levels(conn, session["user_id"])
+        ex_level_norm = normalize_level(exam["level"])
+
+        all_students = query_all(
+            conn,
+            "SELECT id, full_name, email, class_levels FROM users WHERE role = 'student' ORDER BY full_name ASC",
+        )
+        eligible = [
+            st for st in all_students
+            if student_matches_teacher_levels(st["class_levels"], available_levels)
+            and normalize_level(st["class_levels"] or "") == ex_level_norm
+        ]
+
+        live_rows = {
+            r["student_id"]: dict(r)
+            for r in query_all(conn, "SELECT * FROM live_exam_progress WHERE exam_id = ?", (exam_id,))
+        }
+        sub_rows = {
+            r["student_id"]: dict(r)
+            for r in query_all(conn, "SELECT * FROM submissions WHERE exam_id = ?", (exam_id,))
+        }
+        code_rows = {
+            r["user_id"]: dict(r)
+            for r in query_all(conn, "SELECT * FROM code_workspaces")
+        }
+
+        students_payload = []
+        for st in eligible:
+            sid = st["id"]
+            sub = sub_rows.get(sid)
+            live = live_rows.get(sid)
+            cw = code_rows.get(sid)
+
+            if sub:
+                status = "Submitted"
+                answers_map = json.loads(strip_null_bytes(sub["answers_json"] or "{}"))
+                answered_count = sum(1 for v in answers_map.values() if v)
+                score_text = f"{sub['score']}/{sub['total_marks']} ({calc_percentage(sub['score'], sub['total_marks'])}%)"
+                updated_at = sub["submitted_at"]
+            elif live:
+                status = "Writing Answers"
+                answers_map = json.loads(strip_null_bytes(live["answers_json"] or "{}"))
+                answered_count = live["answered_count"]
+                score_text = "In Progress"
+                updated_at = live["updated_at"]
+            else:
+                status = "Not Started"
+                answers_map = {}
+                answered_count = 0
+                score_text = "—"
+                updated_at = "—"
+
+            students_payload.append({
+                "student_id": sid,
+                "full_name": st["full_name"],
+                "class_level": st["class_levels"],
+                "status": status,
+                "answered_count": answered_count,
+                "total_questions": exam["num_questions"],
+                "answers": answers_map,
+                "score_text": score_text,
+                "updated_at": updated_at,
+                "code_language": cw["language"] if cw else "none",
+                "code_content": cw["code_content"] if cw else "",
+                "code_updated_at": cw["updated_at"] if cw else "",
+            })
+
+        return jsonify({
+            "exam_title": exam["title"],
+            "num_questions": exam["num_questions"],
+            "students": students_payload,
+        })
+    finally:
+        conn.close()
 
 
 @app.route("/teacher", methods=["GET", "POST"])
