@@ -1,11 +1,14 @@
 import os
 import re
+import sys
 import json
 import time
 import random
 import signal
+import tempfile
+import subprocess
 import contextlib
-from io import BytesIO
+from io import BytesIO, StringIO
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
@@ -56,23 +59,35 @@ SUBJECT_CHOICES = [
 ]
 
 
-class MCQItem(BaseModel):
+class ExamQuestionItem(BaseModel):
+    question_type: str = Field(
+        default="mcq",
+        description="Use 'code' when asking the student to write a program/code snippet; otherwise use 'mcq'."
+    )
+    code_language: str | None = Field(
+        default="python",
+        description="For 'code' questions, set to 'python' or 'cpp'. For 'mcq' questions, set to null."
+    )
+    starter_code: str | None = Field(
+        default=None,
+        description="Optional starter template code for 'code' questions. Set to null for 'mcq' questions."
+    )
     question_text: str = Field(
-        description="Clear academic multiple-choice question text. Use LaTeX like $x^2 + 2x + 1 = 0$ or $$\\frac{a}{b}$$ for math equations when needed."
+        description="Clear academic question text. Use LaTeX like $x^2 + 2x + 1 = 0$ or $$\\frac{a}{b}$$ for math equations when needed."
     )
     diagram_svg: str | None = Field(
         default=None,
-        description="Optional valid inline <svg viewBox='0 0 500 220' width='100%' style='max-width:520px;height:auto;' xmlns='http://www.w3.org/2000/svg'>...</svg> diagram (such as a logic circuit, direct memory mapping block diagram, or geometric/graph diagram) when the prompt or question asks for an image/diagram. Use null if no diagram is needed."
+        description="Optional valid inline <svg viewBox='0 0 500 220' width='100%' style='max-width:520px;height:auto;' xmlns='http://www.w3.org/2000/svg'>...</svg> diagram when needed. Otherwise null."
     )
-    option_a: str = Field(description="Option A text without 'A.' prefix. May include LaTeX math.")
-    option_b: str = Field(description="Option B text without 'B.' prefix. May include LaTeX math.")
-    option_c: str = Field(description="Option C text without 'C.' prefix. May include LaTeX math.")
-    option_d: str = Field(description="Option D text without 'D.' prefix. May include LaTeX math.")
-    correct_option: str = Field(description="Single uppercase letter: A, B, C, or D.")
+    option_a: str = Field(default="", description="For 'mcq': Option A text without 'A.' prefix. For 'code': leave empty string ''.")
+    option_b: str = Field(default="", description="For 'mcq': Option B text without 'B.' prefix. For 'code': leave empty string ''.")
+    option_c: str = Field(default="", description="For 'mcq': Option C text without 'C.' prefix. For 'code': leave empty string ''.")
+    option_d: str = Field(default="", description="For 'mcq': Option D text without 'D.' prefix. For 'code': leave empty string ''.")
+    correct_option: str = Field(default="", description="For 'mcq': A, B, C, or D. For 'code': expected key logic/output summary or 'CODE'.")
 
 
 class GeneratedExamPaper(BaseModel):
-    questions: list[MCQItem]
+    questions: list[ExamQuestionItem]
 
 
 def strip_null_bytes(value: str | None) -> str:
@@ -192,6 +207,7 @@ def init_live_tables(conn):
                     user_id INTEGER UNIQUE NOT NULL REFERENCES users(id),
                     language TEXT NOT NULL DEFAULT 'python',
                     code_content TEXT NOT NULL DEFAULT '',
+                    stdin_input TEXT NOT NULL DEFAULT '',
                     last_output TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
@@ -206,6 +222,7 @@ def init_live_tables(conn):
                     UNIQUE(exam_id, student_id)
                 );
             """)
+            cur.execute("ALTER TABLE code_workspaces ADD COLUMN IF NOT EXISTS stdin_input TEXT NOT NULL DEFAULT ''")
     else:
         cur = conn.cursor()
         cur.executescript("""
@@ -214,6 +231,7 @@ def init_live_tables(conn):
                 user_id INTEGER UNIQUE NOT NULL,
                 language TEXT NOT NULL DEFAULT 'python',
                 code_content TEXT NOT NULL DEFAULT '',
+                stdin_input TEXT NOT NULL DEFAULT '',
                 last_output TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id)
@@ -231,6 +249,9 @@ def init_live_tables(conn):
                 FOREIGN KEY (student_id) REFERENCES users(id)
             );
         """)
+        cw_cols = [row[1] for row in cur.execute("PRAGMA table_info(code_workspaces)").fetchall()]
+        if "stdin_input" not in cw_cols:
+            cur.execute("ALTER TABLE code_workspaces ADD COLUMN stdin_input TEXT NOT NULL DEFAULT ''")
 
 
 def init_db():
@@ -457,18 +478,18 @@ def generate_questions_with_ai(
     prompt = (
         f"You are an expert secondary school examiner writing strictly for the subject '{subject}' "
         f"at the '{level}' class level.\n"
-        f"Generate exactly {count} high-quality, competence-based multiple-choice questions specifically "
-        f"assessing '{subject}' concepts.\n"
+        f"Generate exactly {count} high-quality exam questions specifically assessing '{subject}' concepts.\n"
         f"Teacher Custom Exam Instructions:\n"
-        f"{cleaned_prompt if cleaned_prompt else 'Create balanced analytical and application questions based on the provided material.'}\n\n"
+        f"{cleaned_prompt if cleaned_prompt else 'Create balanced questions based on the provided material.'}\n\n"
         f"Rules:\n"
-        f"1. Follow the Teacher Custom Exam Instructions carefully, including any requests for diagrams/images "
-        f"(e.g., logic circuits, direct memory mapping diagrams, truth/addressing blocks) or mathematical equations.\n"
-        f"2. Whenever a question involves an image or diagram requested by the teacher or needed for clarity, "
-        f"provide a clean, well-labeled inline <svg> in `diagram_svg` with clear text labels, lines, shapes, "
-        f"and a visible viewBox (e.g. viewBox='0 0 520 230'). Otherwise set `diagram_svg` to null.\n"
-        f"3. Format mathematical equations cleanly using LaTeX ($...$ for inline or $$...$$ for display).\n"
-        f"4. Each question must have 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
+        f"1. When the teacher asks students to write code or a program, set `question_type` to 'code', "
+        f"set `code_language` to 'python' or 'cpp', provide helpful `starter_code`, and leave `option_a`, "
+        f"`option_b`, `option_c`, `option_d` as empty strings '' (NO multiple-choice options for coding questions).\n"
+        f"2. For non-coding questions, set `question_type` to 'mcq', set `code_language` to null, "
+        f"set `starter_code` to null, and provide 4 distinct options (A, B, C, D) with `correct_option` in ('A','B','C','D').\n"
+        f"3. Whenever a question involves a diagram requested by the teacher, provide a clean inline <svg> "
+        f"in `diagram_svg`; otherwise set `diagram_svg` to null.\n"
+        f"4. Format math equations using LaTeX ($...$ or $$...$$).\n"
         f"5. {variant_seed}\n\n"
         f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes if trimmed_notes else 'Use standard syllabus knowledge and the teacher prompt above.'}"
     )
@@ -492,6 +513,20 @@ def generate_questions_with_ai(
                 for k, v in d.items():
                     if isinstance(v, str):
                         d[k] = strip_null_bytes(v)
+                qtype = (d.get("question_type") or "mcq").strip().lower()
+                d["question_type"] = "code" if qtype == "code" else "mcq"
+                if d["question_type"] == "code":
+                    lang = (d.get("code_language") or "python").strip().lower()
+                    d["code_language"] = "cpp" if lang in ("cpp", "c++") else "python"
+                    d["option_a"] = ""
+                    d["option_b"] = ""
+                    d["option_c"] = ""
+                    d["option_d"] = ""
+                    if not d.get("correct_option"):
+                        d["correct_option"] = "CODE"
+                else:
+                    d["code_language"] = None
+                    d["starter_code"] = None
                 d["diagram_svg"] = sanitize_svg(d.get("diagram_svg"))
                 items.append(d)
             return items
@@ -515,8 +550,9 @@ def generate_questions_with_ai(
     raise last_error
 
 
-def execute_python_snippet(code_text: str) -> str:
+def execute_python_snippet(code_text: str, stdin_data: str = "") -> str:
     cleaned = strip_null_bytes(code_text)
+    cleaned_stdin = strip_null_bytes(stdin_data)
     if len(cleaned) > 15000:
         return "Error: Code exceeds maximum length of 15,000 characters."
 
@@ -538,9 +574,9 @@ def execute_python_snippet(code_text: str) -> str:
         "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
         "chr": chr, "dict": dict, "divmod": divmod, "enumerate": enumerate,
         "filter": filter, "float": float, "format": format, "hex": hex,
-        "int": int, "isinstance": isinstance, "len": len, "list": list,
-        "map": map, "max": max, "min": min, "oct": oct, "ord": ord,
-        "pow": pow, "print": print, "range": range, "repr": repr,
+        "input": input, "int": int, "isinstance": isinstance, "len": len,
+        "list": list, "map": map, "max": max, "min": min, "oct": oct,
+        "ord": ord, "pow": pow, "print": print, "range": range, "repr": repr,
         "reversed": reversed, "round": round, "set": set, "slice": slice,
         "sorted": sorted, "str": str, "sum": sum, "tuple": tuple, "zip": zip,
         "__import__": __import__,
@@ -555,12 +591,15 @@ def execute_python_snippet(code_text: str) -> str:
         signal.signal(signal.SIGALRM, _timeout_handler)
         signal.alarm(3)
 
+    orig_stdin = sys.stdin
+    sys.stdin = StringIO(cleaned_stdin)
     try:
         with contextlib.redirect_stdout(_Writer(stdout_buf)), contextlib.redirect_stderr(_Writer(stderr_buf)):
             exec(cleaned, exec_globals, {})
     except Exception as exc:
         stderr_buf.append(f"{type(exc).__name__}: {strip_null_bytes(str(exc))}")
     finally:
+        sys.stdin = orig_stdin
         if use_alarm:
             signal.alarm(0)
 
@@ -572,6 +611,54 @@ def execute_python_snippet(code_text: str) -> str:
     if err_str:
         combined.append(f"[Stderr]\n{err_str}")
     return "\n\n".join(combined) if combined else "(Program finished with no output)"
+
+
+def execute_cpp_snippet(code_text: str, stdin_data: str = "") -> str:
+    cleaned = strip_null_bytes(code_text)
+    cleaned_stdin = strip_null_bytes(stdin_data)
+    if len(cleaned) > 15000:
+        return "Error: Code exceeds maximum length of 15,000 characters."
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_path = os.path.join(tmpdir, "main.cpp")
+            bin_name = "main.exe" if os.name == "nt" else "main"
+            bin_path = os.path.join(tmpdir, bin_name)
+
+            with open(src_path, "w", encoding="utf-8") as f:
+                f.write(cleaned)
+
+            compile_proc = subprocess.run(
+                ["g++", "-std=c++17", "-O2", src_path, "-o", bin_path],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if compile_proc.returncode != 0:
+                err_msg = strip_null_bytes(compile_proc.stderr or compile_proc.stdout).strip()
+                return f"[Compilation Error]\n{err_msg}"
+
+            run_proc = subprocess.run(
+                [bin_path],
+                input=cleaned_stdin,
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            out_str = strip_null_bytes(run_proc.stdout).strip()
+            err_str = strip_null_bytes(run_proc.stderr).strip()
+            parts = []
+            if out_str:
+                parts.append(out_str)
+            if err_str:
+                parts.append(f"[Stderr]\n{err_str}")
+            return "\n\n".join(parts) if parts else "(Program finished with no output)"
+    except FileNotFoundError:
+        return "Error: C++ compiler (g++) is not installed on this server/workstation."
+    except subprocess.TimeoutExpired:
+        return "Error: C++ compilation or execution timed out."
+    except Exception as exc:
+        return f"Error running C++ code: {strip_null_bytes(str(exc))}"
 
 
 @app.route("/")
@@ -804,6 +891,44 @@ def logout():
     return redirect(url_for("login"))
 
 
+@app.route("/api/code-sync", methods=["POST"])
+@login_required()
+def api_code_sync():
+    data = request.get_json(silent=True) or {}
+    language = strip_null_bytes(str(data.get("language", "python"))).strip().lower()
+    if language not in ("python", "cpp", "html"):
+        language = "python"
+    code_content = strip_null_bytes(str(data.get("code_content", "")))
+    stdin_input = strip_null_bytes(str(data.get("stdin_input", "")))
+    now_str = datetime.now().strftime("%d %B, %Y %H:%M:%S")
+
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        existing = query_one(conn, "SELECT id, last_output FROM code_workspaces WHERE user_id = ?", (session["user_id"],))
+        prev_out = existing["last_output"] if existing else ""
+        if existing:
+            execute_sql(
+                conn,
+                """UPDATE code_workspaces
+                   SET language = ?, code_content = ?, stdin_input = ?, last_output = ?, updated_at = ?
+                   WHERE user_id = ?""",
+                (language, code_content, stdin_input, prev_out, now_str, session["user_id"]),
+            )
+        else:
+            execute_sql(
+                conn,
+                """INSERT INTO code_workspaces (user_id, language, code_content, stdin_input, last_output, updated_at)
+                   VALUES (?, ?, ?, ?, '', ?)""",
+                (session["user_id"], language, code_content, stdin_input, now_str),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return jsonify({"ok": True, "updated_at": now_str})
+
+
 @app.route("/code-lab", methods=["GET", "POST"])
 @login_required()
 def code_lab():
@@ -814,13 +939,16 @@ def code_lab():
 
         if request.method == "POST":
             language = strip_null_bytes(request.form.get("language", "python")).strip().lower()
-            if language not in ("python", "html"):
+            if language not in ("python", "cpp", "html"):
                 language = "python"
             code_content = strip_null_bytes(request.form.get("code_content", ""))
+            stdin_input = strip_null_bytes(request.form.get("stdin_input", ""))
             action = request.form.get("action", "run")
 
             if language == "python" and action == "run":
-                output_text = execute_python_snippet(code_content)
+                output_text = execute_python_snippet(code_content, stdin_input=stdin_input)
+            elif language == "cpp" and action == "run":
+                output_text = execute_cpp_snippet(code_content, stdin_input=stdin_input)
             elif language == "html":
                 output_text = "(Rendered live in HTML/CSS/JS preview panel)"
             else:
@@ -832,16 +960,16 @@ def code_lab():
                 execute_sql(
                     conn,
                     """UPDATE code_workspaces
-                       SET language = ?, code_content = ?, last_output = ?, updated_at = ?
+                       SET language = ?, code_content = ?, stdin_input = ?, last_output = ?, updated_at = ?
                        WHERE user_id = ?""",
-                    (language, code_content, output_text, now_str, session["user_id"]),
+                    (language, code_content, stdin_input, output_text, now_str, session["user_id"]),
                 )
             else:
                 execute_sql(
                     conn,
-                    """INSERT INTO code_workspaces (user_id, language, code_content, last_output, updated_at)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (session["user_id"], language, code_content, output_text, now_str),
+                    """INSERT INTO code_workspaces (user_id, language, code_content, stdin_input, last_output, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (session["user_id"], language, code_content, stdin_input, output_text, now_str),
                 )
             conn.commit()
 
@@ -867,15 +995,17 @@ def code_lab():
     default_code = (
         workspace["code_content"]
         if workspace
-        else "def greet(name):\n    return f'Hello, {name}!'\n\nprint(greet('Feza Scholar'))\n"
+        else "name = input('Enter name: ')\nprint('Hello,', name)\n"
     )
     default_lang = workspace["language"] if workspace else "python"
+    default_stdin = workspace["stdin_input"] if workspace and "stdin_input" in workspace.keys() else ""
     default_output = workspace["last_output"] if workspace else ""
 
     return render_template(
         "code_lab.html",
         language=default_lang,
         code_content=default_code,
+        stdin_input=default_stdin,
         output_text=default_output,
         updated_at=workspace["updated_at"] if workspace else "",
         student_workspaces=student_workspaces,
@@ -893,8 +1023,8 @@ def live_answer_sync(exam_id):
     sanitized_answers = {}
     answered_count = 0
     for k, v in answers.items():
-        val = strip_null_bytes(str(v)).strip().upper()
-        if val in ("A", "B", "C", "D"):
+        val = strip_null_bytes(str(v))
+        if val.strip():
             sanitized_answers[str(k)] = val
             answered_count += 1
 
@@ -927,7 +1057,7 @@ def live_answer_sync(exam_id):
     finally:
         conn.close()
 
-    return jsonify({"ok": True, "answered_count": answered_count})
+    return jsonify({"ok": True, "answered_count": answered_count, "updated_at": now_str})
 
 
 @app.route("/teacher/live/<int:exam_id>")
@@ -1000,7 +1130,7 @@ def api_live_activity(exam_id):
             if sub:
                 status = "Submitted"
                 answers_map = json.loads(strip_null_bytes(sub["answers_json"] or "{}"))
-                answered_count = sum(1 for v in answers_map.values() if v)
+                answered_count = sum(1 for v in answers_map.values() if str(v).strip())
                 score_text = f"{sub['score']}/{sub['total_marks']} ({calc_percentage(sub['score'], sub['total_marks'])}%)"
                 updated_at = sub["submitted_at"]
             elif live:
@@ -1346,6 +1476,7 @@ def student_dashboard():
 def take_exam(exam_id):
     conn = get_db()
     try:
+        init_live_tables(conn)
         exam = query_one(
             conn,
             """SELECT e.*, u.full_name AS teacher_name
@@ -1407,6 +1538,8 @@ def take_exam(exam_id):
         questions = []
         for q in raw_questions:
             item = dict(q)
+            qtype = (item.get("question_type") or "mcq").strip().lower()
+            item["question_type"] = "code" if qtype == "code" else "mcq"
             item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
             questions.append(item)
 
@@ -1437,15 +1570,22 @@ def take_exam(exam_id):
         if request.method == "POST" and not existing_sub:
             auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
             score = 0
+            gradable_count = 0
             student_answers = {}
             for idx, q in enumerate(questions):
-                chosen = request.form.get(f"q_{idx}", "")
-                student_answers[str(idx)] = chosen
-                if chosen == q["correct_option"]:
-                    score += 1
+                if q["question_type"] == "code":
+                    code_val = strip_null_bytes(request.form.get(f"q_code_{idx}", ""))
+                    student_answers[str(idx)] = code_val
+                else:
+                    gradable_count += 1
+                    chosen = strip_null_bytes(request.form.get(f"q_{idx}", ""))
+                    student_answers[str(idx)] = chosen
+                    if chosen == q.get("correct_option"):
+                        score += 1
 
-            total_marks = len(questions)
+            total_marks = gradable_count if gradable_count > 0 else len(questions)
             pct = calc_percentage(score, total_marks)
+            now_display = datetime.now().strftime("%d %B, %Y %H:%M")
             execute_sql(
                 conn,
                 """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
@@ -1456,13 +1596,20 @@ def take_exam(exam_id):
                     score,
                     total_marks,
                     strip_null_bytes(json.dumps(student_answers)),
-                    datetime.now().strftime("%d %B, %Y %H:%M"),
+                    now_display,
                 ),
             )
             execute_sql(
                 conn,
                 "DELETE FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
                 (exam_id, session["user_id"]),
+            )
+            execute_sql(
+                conn,
+                """UPDATE live_exam_progress
+                   SET answers_json = ?, status = 'submitted', updated_at = ?
+                   WHERE exam_id = ? AND student_id = ?""",
+                (strip_null_bytes(json.dumps(student_answers)), now_display, exam_id, session["user_id"]),
             )
             conn.commit()
 
