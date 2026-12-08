@@ -343,7 +343,7 @@
             <th>Questions</th>
             <th>Mode</th>
             <th>Created</th>
-            <th>Action</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -357,9 +357,16 @@
               <td>{{ e.distribution_mode }}</td>
               <td>{{ e.created_at }}</td>
               <td>
-                <a class="btn" href="{{ url_for('preview_exam', exam_id=e.id) }}" style="padding: 6px 12px; text-decoration: none; display: inline-block;">
-                  View Exam
-                </a>
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                  <a class="btn" href="{{ url_for('preview_exam', exam_id=e.id) }}" style="padding: 6px 12px; text-decoration: none; display: inline-block;">
+                    View Exam
+                  </a>
+                  <form method="POST" action="{{ url_for('delete_exam', exam_id=e.id) }}" style="margin: 0;" onsubmit="return confirm('Delete exam \'{{ e.title }}\'? This will also remove its submissions.');">
+                    <button type="submit" class="btn" style="padding: 6px 12px; background: #dc2626; color: #fff; border: none;">
+                      Delete
+                    </button>
+                  </form>
+                </div>
               </td>
             </tr>
           {% endfor %}
@@ -426,6 +433,7 @@
             <th>Campus</th>
             <th>Password</th>
             <th>Reset Password</th>
+            <th>Delete</th>
           </tr>
         </thead>
         <tbody>
@@ -441,6 +449,13 @@
                   <input type="hidden" name="student_id" value="{{ st.id }}" />
                   <input type="text" name="new_password" placeholder="New password" required style="width:140px; margin:0;" />
                   <button type="submit" class="btn" style="padding:6px 10px;">Reset</button>
+                </form>
+              </td>
+              <td>
+                <form method="POST" action="{{ url_for('delete_student', student_id=st.id) }}" style="margin:0;" onsubmit="return confirm('Delete student \'{{ st.full_name }}\'? This will also remove their submissions.');">
+                  <button type="submit" class="btn" style="padding:6px 10px; background: #dc2626; color: #fff; border: none;">
+                    Delete
+                  </button>
                 </form>
               </td>
             </tr>
