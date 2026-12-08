@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+    <h2 style="margin: 0;">Live Student Monitor — {{ exam.title }}</h2>
+    <div style="display: flex; gap: 8px;">
+      <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Open Code Lab</a>
+      <a class="btn" href="{{ url_for('teacher_dashboard') }}" style="text-decoration: none;">Back to Dashboard</a>
+    </div>
+  </div>
+  <p style="margin-top: 8px;">
+    <strong>Subject:</strong> {{ exam.subject }} |
+    <strong>Class Level:</strong> {{ exam.level }} |
+    <strong>Questions:</strong> {{ exam.num_questions }} |
+    <span id="live-sync-status" style="color: #15803d; font-weight: 700;">Auto-refreshing every 3s...</span>
+  </p>
+</div>
+
+<div class="card">
+  <h3>Student Answer Progress &amp; Code Activity</h3>
+  <div id="live-students-container">
+    <p>Loading live student activity...</p>
+  </div>
+</div>
+
+<script>
+  (function () {
+    const endpoint = "{{ url_for('api_live_activity', exam_id=exam.id) }}";
+    const container = document.getElementById("live-students-container");
+    const statusLabel = document.getElementById("live-sync-status");
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderAnswersBadges(answers, totalQuestions) {
+      let badges = [];
+      for (let i = 0; i < totalQuestions; i++) {
+        const chosen = answers[String(i)] || "—";
+        const filled = chosen !== "—";
+        badges.push(
+          `<span style="display:inline-block; margin:2px; padding:3px 7px; border-radius:5px; font-size:0.8rem; font-weight:700; background:${filled ? '#dcfce7' : '#f1f5f9'}; color:${filled ? '#166534' : '#64748b'}; border:1px solid ${filled ? '#86efac' : '#cbd5e1'};">Q${i + 1}: ${escapeHtml(chosen)}</span>`
+        );
+      }
+      return badges.join(" ");
+    }
+
+    async function refreshLive() {
+      try {
+        const res = await fetch(endpoint, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const students = data.students || [];
+
+        if (!students.length) {
+          container.innerHTML = "<p>No eligible students found for this exam level.</p>";
+          return;
+        }
+
+        const html = students.map((st) => {
+          const codeBlock = st.code_content
+            ? `<details style="margin-top:8px;"><summary style="cursor:pointer; font-weight:700; color:#0f294a;">View Student Code (${escapeHtml(st.code_language.toUpperCase())} — ${escapeHtml(st.code_updated_at)})</summary><pre style="margin-top:6px; background:#0f172a; color:#f8fafc; padding:10px; border-radius:6px; overflow-x:auto;">${escapeHtml(st.code_content)}</pre></details>`
+            : `<div style="margin-top:6px; font-size:0.85rem; color:#64748b;">No code written in Code Lab yet.</div>`;
+
+          return `
+            <div style="border:1px solid #cbd5e1; border-radius:10px; padding:14px; margin-bottom:12px; background:#fff;">
+              <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+                <div>
+                  <strong>${escapeHtml(st.full_name)}</strong> (${escapeHtml(st.class_level)}) —
+                  <strong>Status:</strong> <span style="font-weight:700;">${escapeHtml(st.status)}</span>
+                </div>
+                <div>
+                  <strong>Answered:</strong> ${st.answered_count} / ${st.total_questions} |
+                  <strong>Score:</strong> ${escapeHtml(st.score_text)} |
+                  <strong>Updated:</strong> ${escapeHtml(st.updated_at)}
+                </div>
+              </div>
+              <div style="margin-top:8px;">
+                ${renderAnswersBadges(st.answers || {}, st.total_questions || 0)}
+              </div>
+              ${codeBlock}
+            </div>
+          `;
+        }).join("");
+
+        container.innerHTML = html;
+        if (statusLabel) {
+          statusLabel.textContent = "Live • Synced at " + new Date().toLocaleTimeString();
+        }
+      } catch (err) {
+        if (statusLabel) {
+          statusLabel.textContent = "Reconnecting...";
+        }
+      }
+    }
+
+    refreshLive();
+    setInterval(refreshLive, 3000);
+  })();
+</script>
+{% endblock %}
