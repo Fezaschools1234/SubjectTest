@@ -596,6 +596,64 @@ def teacher_reset_student_password():
     return redirect(url_for("teacher_dashboard"))
 
 
+@app.route("/teacher/exam/<int:exam_id>/delete", methods=["POST"])
+@login_required(role="teacher")
+def delete_exam(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            "SELECT id, title FROM exams WHERE id = ? AND teacher_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        if not exam:
+            flash("Exam not found or you do not have permission to delete it.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        execute_sql(conn, "DELETE FROM submissions WHERE exam_id = ?", (exam_id,))
+        execute_sql(conn, "DELETE FROM exam_sessions WHERE exam_id = ?", (exam_id,))
+        execute_sql(conn, "DELETE FROM student_exam_variants WHERE exam_id = ?", (exam_id,))
+        execute_sql(conn, "DELETE FROM exams WHERE id = ? AND teacher_id = ?", (exam_id, session["user_id"]))
+        conn.commit()
+        flash(f"Exam '{exam['title']}' has been deleted.", "success")
+    except Exception as exc:
+        conn.rollback()
+        flash(f"Error deleting exam: {strip_null_bytes(str(exc))}", "error")
+    finally:
+        conn.close()
+
+    return redirect(url_for("teacher_dashboard"))
+
+
+@app.route("/teacher/student/<int:student_id>/delete", methods=["POST"])
+@login_required(role="teacher")
+def delete_student(student_id):
+    conn = get_db()
+    try:
+        student = query_one(
+            conn,
+            "SELECT id, full_name FROM users WHERE id = ? AND role = 'student'",
+            (student_id,),
+        )
+        if not student:
+            flash("Student account not found.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        execute_sql(conn, "DELETE FROM submissions WHERE student_id = ?", (student_id,))
+        execute_sql(conn, "DELETE FROM exam_sessions WHERE student_id = ?", (student_id,))
+        execute_sql(conn, "DELETE FROM student_exam_variants WHERE student_id = ?", (student_id,))
+        execute_sql(conn, "DELETE FROM users WHERE id = ? AND role = 'student'", (student_id,))
+        conn.commit()
+        flash(f"Student '{student['full_name']}' has been deleted.", "success")
+    except Exception as exc:
+        conn.rollback()
+        flash(f"Error deleting student: {strip_null_bytes(str(exc))}", "error")
+    finally:
+        conn.close()
+
+    return redirect(url_for("teacher_dashboard"))
+
+
 @app.route("/logout")
 def logout():
     session.clear()
