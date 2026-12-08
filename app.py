@@ -122,6 +122,28 @@ def parse_teacher_subjects(raw_value: str) -> list[str]:
     return subjects
 
 
+def student_matches_teacher_levels(student_levels_raw: str | None, teacher_levels: list[str]) -> bool:
+    if not student_levels_raw or not teacher_levels:
+        return False
+    student_levels = {
+        normalize_level(p)
+        for p in re.split(r"[,;|]+", student_levels_raw)
+        if normalize_level(p)
+    }
+    return any(lvl in student_levels for lvl in teacher_levels)
+
+
+def get_teacher_available_levels(conn, teacher_id: int) -> list[str]:
+    teacher_user = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (teacher_id,))
+    raw_levels = ""
+    if teacher_user:
+        raw_levels = (teacher_user["class_levels"] if "class_levels" in teacher_user.keys() and teacher_user["class_levels"] else "") or ""
+    if not raw_levels:
+        raw_levels = session.get("class_levels", "") or ""
+    teacher_levels = parse_teacher_levels(raw_levels)
+    return teacher_levels if teacher_levels else CLASS_LEVELS
+
+
 def calc_percentage(score, total_marks) -> float:
     if not total_marks or int(total_marks) <= 0:
         return 0.0
@@ -578,9 +600,14 @@ def teacher_reset_student_password():
 
     conn = get_db()
     try:
-        student = query_one(conn, "SELECT id, full_name, role FROM users WHERE id = ? AND role = 'student'", (int(student_id),))
-        if not student:
-            flash("Student account not found.", "error")
+        available_levels = get_teacher_available_levels(conn, session["user_id"])
+        student = query_one(
+            conn,
+            "SELECT id, full_name, role, class_levels FROM users WHERE id = ? AND role = 'student'",
+            (int(student_id),),
+        )
+        if not student or not student_matches_teacher_levels(student["class_levels"], available_levels):
+            flash("Student account not found or outside your taught class levels.", "error")
             return redirect(url_for("teacher_dashboard"))
 
         execute_sql(
@@ -630,13 +657,14 @@ def delete_exam(exam_id):
 def delete_student(student_id):
     conn = get_db()
     try:
+        available_levels = get_teacher_available_levels(conn, session["user_id"])
         student = query_one(
             conn,
-            "SELECT id, full_name FROM users WHERE id = ? AND role = 'student'",
+            "SELECT id, full_name, class_levels FROM users WHERE id = ? AND role = 'student'",
             (student_id,),
         )
-        if not student:
-            flash("Student account not found.", "error")
+        if not student or not student_matches_teacher_levels(student["class_levels"], available_levels):
+            flash("Student account not found or outside your taught class levels.", "error")
             return redirect(url_for("teacher_dashboard"))
 
         execute_sql(conn, "DELETE FROM submissions WHERE student_id = ?", (student_id,))
@@ -666,15 +694,11 @@ def teacher_dashboard():
     conn = get_db()
     try:
         teacher_user = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
-        raw_levels = ""
         raw_subjects = session.get("subject_or_class") or ""
-        if teacher_user:
-            raw_levels = (teacher_user["class_levels"] if "class_levels" in teacher_user.keys() and teacher_user["class_levels"] else "") or ""
-            if teacher_user["subject_or_class"]:
-                raw_subjects = teacher_user["subject_or_class"]
+        if teacher_user and teacher_user["subject_or_class"]:
+            raw_subjects = teacher_user["subject_or_class"]
 
-        teacher_levels = parse_teacher_levels(raw_levels)
-        available_levels = teacher_levels if teacher_levels else CLASS_LEVELS
+        available_levels = get_teacher_available_levels(conn, session["user_id"])
 
         teacher_subjects = parse_teacher_subjects(raw_subjects)
         if not teacher_subjects:
@@ -687,8 +711,8 @@ def teacher_dashboard():
                 level = normalize_level(request.form.get("level", ""))
                 if not level:
                     level = available_levels[0]
-                if level not in CLASS_LEVELS:
-                    raise ValueError("Please select a valid class level for the exam.")
+                if level not in available_levels:
+                    raise ValueError("Please select a valid class level from the levels you teach.")
 
                 if subject not in teacher_subjects:
                     raise ValueError("You can only create exams for subject(s) selected during your registration.")
@@ -771,17 +795,22 @@ def teacher_dashboard():
         )
         results = []
         for r in raw_results:
-            item = dict(r)
-            item["percentage"] = calc_percentage(r["score"], r["total_marks"])
-            results.append(item)
+            if student_matches_teacher_levels(r["student_class"], available_levels):
+                item = dict(r)
+                item["percentage"] = calc_percentage(r["score"], r["total_marks"])
+                results.append(item)
 
-        students = query_all(
+        all_students = query_all(
             conn,
             """SELECT id, full_name, email, plain_password, school_campus, class_levels
                FROM users
                WHERE role = 'student'
                ORDER BY full_name ASC""",
         )
+        students = [
+            st for st in all_students
+            if student_matches_teacher_levels(st["class_levels"], available_levels)
+        ]
 
         all_submissions = query_all(
             conn,
