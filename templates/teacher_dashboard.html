@@ -149,7 +149,12 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
     <h2 style="margin: 0;">Teacher Dashboard — {{ session.get("full_name") }}</h2>
-    <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
+      <a id="export-excel-link" href="{{ url_for('export_results_excel') }}" class="btn" style="text-decoration: none; background: #15803d; color: #fff;">
+        Export Scores (.xlsx)
+      </a>
+    </div>
   </div>
   <p style="margin-top: 8px;">
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
@@ -196,6 +201,37 @@
   </div>
 </div>
 
+<div class="card" style="background: #f8fafc;">
+  <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;">
+    <div style="min-width: 170px;">
+      <label for="filter-subject" style="font-size: 0.8rem; font-weight: 700;">Filter by Subject</label>
+      <select id="filter-subject" style="margin: 0;">
+        <option value="">All Subjects</option>
+        {% for subj in subjects %}
+          <option value="{{ subj }}">{{ subj }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div style="min-width: 170px;">
+      <label for="filter-level" style="font-size: 0.8rem; font-weight: 700;">Filter by Class Level</label>
+      <select id="filter-level" style="margin: 0;">
+        <option value="">All Levels</option>
+        {% for lvl in class_levels %}
+          <option value="{{ lvl }}">{{ lvl }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div style="flex: 1; min-width: 200px;">
+      <label for="filter-search" style="font-size: 0.8rem; font-weight: 700;">Search Exam or Student</label>
+      <input type="text" id="filter-search" placeholder="Type exam title or student name..." style="margin: 0;" />
+    </div>
+
+    <button type="button" id="clear-filters-btn" class="btn" style="background: #64748b;">Clear Filters</button>
+  </div>
+</div>
+
 <div id="spa-stage" class="spa-stage">
   <div id="panel-create" class="spa-panel card">
     <div class="spa-panel-header">
@@ -224,7 +260,7 @@
       <label for="duration_minutes">Duration (Minutes)</label>
       <input type="number" id="duration_minutes" name="duration_minutes" value="60" min="1" required />
 
-      <label for="num_questions">Number of MCQ Questions</label>
+      <label for="num_questions">Number of Exam Questions</label>
       <input type="number" id="num_questions" name="num_questions" value="10" min="1" max="50" required />
 
       <label for="distribution_mode">Question Distribution Mode</label>
@@ -233,12 +269,12 @@
         <option value="different">Unique Variant per Student in Selected Level</option>
       </select>
 
-      <label for="exam_prompt">Teacher Prompt (Describe Exam Type, Diagrams/Images, or Equations)</label>
+      <label for="exam_prompt">Teacher Prompt (Describe Exam Type, Coding Questions, Diagrams/Images, or Equations)</label>
       <textarea
         id="exam_prompt"
         name="exam_prompt"
         rows="4"
-        placeholder="Example: Include questions with diagrams of a logic circuit (AND/OR/NOT gates) and direct memory mapping blocks, plus mathematical equations such as quadratics, fractions, or cache address formulas."
+        placeholder="Example: Ask students to write Python or C++ code for sorting/loops (no multiple choice for coding questions), plus include diagrams or math equations where needed."
       ></textarea>
 
       <label for="notes_file">Upload Source Notes (.pptx, .docx, .pdf)</label>
@@ -364,6 +400,9 @@
                   <a class="btn" href="{{ url_for('preview_exam', exam_id=e.id) }}" style="padding: 6px 12px; text-decoration: none; display: inline-block;">
                     View Exam
                   </a>
+                  <a class="btn" href="{{ url_for('export_exam_pdf', exam_id=e.id) }}" style="padding: 6px 12px; text-decoration: none; display: inline-block; background: #1e293b; color: #fff;">
+                    Export PDF
+                  </a>
                   <a class="btn" href="{{ url_for('live_exam_monitor', exam_id=e.id) }}" style="padding: 6px 12px; text-decoration: none; display: inline-block; background: #0369a1; color: #fff;">
                     Live View
                   </a>
@@ -386,7 +425,12 @@
   <div id="panel-results" class="spa-panel card">
     <div class="spa-panel-header">
       <h3 style="margin: 0;">Student Submissions &amp; Gradebook</h3>
-      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <a id="panel-export-excel-link" href="{{ url_for('export_results_excel') }}" class="btn" style="text-decoration: none; padding: 6px 12px; background: #15803d; color: #fff;">
+          Export Excel (.xlsx)
+        </a>
+        <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+      </div>
     </div>
 
     {% if results %}
@@ -525,6 +569,59 @@
     inlineCloses.forEach((btn) => {
       btn.addEventListener("click", closeAllPanels);
     });
+
+    const subjSelect = document.getElementById("filter-subject");
+    const lvlSelect = document.getElementById("filter-level");
+    const searchInput = document.getElementById("filter-search");
+    const clearBtn = document.getElementById("clear-filters-btn");
+    const excelLinks = [
+      document.getElementById("export-excel-link"),
+      document.getElementById("panel-export-excel-link")
+    ].filter(Boolean);
+    const baseExcelUrl = "{{ url_for('export_results_excel') }}";
+
+    function updateExcelHref() {
+      const params = new URLSearchParams();
+      if (subjSelect && subjSelect.value) params.set("subject", subjSelect.value);
+      if (lvlSelect && lvlSelect.value) params.set("level", lvlSelect.value);
+      if (searchInput && searchInput.value.trim()) {
+        params.set("student", searchInput.value.trim());
+        params.set("exam", searchInput.value.trim());
+      }
+      const qs = params.toString();
+      const fullUrl = qs ? `${baseExcelUrl}?${qs}` : baseExcelUrl;
+      excelLinks.forEach((link) => {
+        link.href = fullUrl;
+      });
+    }
+
+    function applyFilters() {
+      const subj = (subjSelect ? subjSelect.value : "").toLowerCase();
+      const lvl = (lvlSelect ? lvlSelect.value : "").toLowerCase();
+      const q = (searchInput ? searchInput.value : "").trim().toLowerCase();
+
+      document.querySelectorAll(".spa-panel table tbody tr").forEach((row) => {
+        const text = row.textContent.toLowerCase();
+        const matchesSubj = !subj || text.includes(subj);
+        const matchesLvl = !lvl || text.includes(lvl);
+        const matchesSearch = !q || text.includes(q);
+        row.style.display = (matchesSubj && matchesLvl && matchesSearch) ? "" : "none";
+      });
+
+      updateExcelHref();
+    }
+
+    if (subjSelect) subjSelect.addEventListener("change", applyFilters);
+    if (lvlSelect) lvlSelect.addEventListener("change", applyFilters);
+    if (searchInput) searchInput.addEventListener("input", applyFilters);
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        if (subjSelect) subjSelect.value = "";
+        if (lvlSelect) lvlSelect.value = "";
+        if (searchInput) searchInput.value = "";
+        applyFilters();
+      });
+    }
   })();
 </script>
 {% endblock %}
