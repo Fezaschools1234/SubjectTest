@@ -1052,17 +1052,28 @@ def export_exam_pdf(exam_id):
     )
 
 
-@app.route("/teacher/results/export-excel")
+@app.route("/teacher/export-excel/<section>")
 @login_required(role="teacher")
-def export_results_excel():
+def export_section_excel(section):
+    section = strip_null_bytes(section).strip().lower()
     subject_filter = normalize_subject(request.args.get("subject", ""))
     level_filter = normalize_level(request.args.get("level", ""))
-    exam_filter = strip_null_bytes(request.args.get("exam", "")).strip().lower()
-    student_filter = strip_null_bytes(request.args.get("student", "")).strip().lower()
+    search_filter = strip_null_bytes(request.args.get("q", "")).strip().lower()
 
     conn = get_db()
     try:
         available_levels = get_teacher_available_levels(conn, session["user_id"])
+        exams = query_all(conn, "SELECT * FROM exams WHERE teacher_id = ? ORDER BY id DESC", (session["user_id"],))
+        all_students = query_all(
+            conn,
+            "SELECT id, full_name, email, plain_password, school_campus, class_levels FROM users WHERE role = 'student' ORDER BY full_name ASC",
+        )
+        students = [st for st in all_students if student_matches_teacher_levels(st["class_levels"], available_levels)]
+        all_submissions = query_all(conn, "SELECT exam_id, student_id FROM submissions")
+        submitted_by_exam = {}
+        for sub in all_submissions:
+            submitted_by_exam.setdefault(sub["exam_id"], set()).add(sub["student_id"])
+
         raw_results = query_all(
             conn,
             """SELECT s.*, u.full_name AS student_name, u.class_levels AS student_class,
@@ -1077,55 +1088,118 @@ def export_results_excel():
     finally:
         conn.close()
 
+    def matches_filters(fields: list[str], row_subject: str = "", row_level: str = "") -> bool:
+        if subject_filter and normalize_subject(row_subject) != subject_filter:
+            return False
+        if level_filter and normalize_level(row_level) != level_filter:
+            return False
+        if search_filter:
+            haystack = " ".join(strip_null_bytes(f or "").lower() for f in fields)
+            if search_filter not in haystack:
+                return False
+        return True
+
     wb = Workbook()
     ws = wb.active
-    ws.title = "Student Scores"
-    ws.append([
-        "Student Name",
-        "Class Level",
-        "Subject",
-        "Exam Title",
-        "Exam Level",
-        "Score",
-        "Total Marks",
-        "Percentage (%)",
-        "Submitted At",
-    ])
 
-    for r in raw_results:
-        if not student_matches_teacher_levels(r["student_class"], available_levels):
-            continue
-        if subject_filter and normalize_subject(r["subject"]) != subject_filter:
-            continue
-        if level_filter and normalize_level(r["exam_level"]) != level_filter:
-            continue
-        if exam_filter and exam_filter not in (r["exam_title"] or "").lower():
-            continue
-        if student_filter and student_filter not in (r["student_name"] or "").lower():
-            continue
+    if section == "exams":
+        ws.title = "Published Exams"
+        ws.append(["Title", "Subject", "Class Level", "Duration (mins)", "Questions", "Mode", "Created At"])
+        for e in exams:
+            if matches_filters([e["title"], e["subject"], e["level"], e["distribution_mode"]], e["subject"], e["level"]):
+                ws.append([
+                    strip_null_bytes(e["title"]),
+                    strip_null_bytes(e["subject"]),
+                    strip_null_bytes(e["level"]),
+                    int(e["duration_minutes"]),
+                    int(e["num_questions"]),
+                    strip_null_bytes(e["distribution_mode"]),
+                    strip_null_bytes(e["created_at"]),
+                ])
+        filename = "published_exams.xlsx"
 
-        pct = calc_percentage(r["score"], r["total_marks"])
-        ws.append([
-            strip_null_bytes(r["student_name"]),
-            strip_null_bytes(r["student_class"]),
-            strip_null_bytes(r["subject"]),
-            strip_null_bytes(r["exam_title"]),
-            strip_null_bytes(r["exam_level"]),
-            int(r["score"]),
-            int(r["total_marks"]),
-            float(pct),
-            strip_null_bytes(r["submitted_at"]),
-        ])
+    elif section == "summary":
+        ws.title = "Attempt Summary"
+        ws.append(["Exam Title", "Subject", "Class Level", "Eligible", "Attempted", "Not Attempted", "Pending Students"])
+        for ex in exams:
+            ex_lvl = normalize_level(ex["level"])
+            eligible = [st for st in students if normalize_level(st["class_levels"] or "") == ex_lvl]
+            att_ids = submitted_by_exam.get(ex["id"], set())
+            att_count = sum(1 for st in eligible if st["id"] in att_ids)
+            pending_names = [st["full_name"] for st in eligible if st["id"] not in att_ids]
+            if matches_filters([ex["title"], ex["subject"], ex["level"], ", ".join(pending_names)], ex["subject"], ex["level"]):
+                ws.append([
+                    strip_null_bytes(ex["title"]),
+                    strip_null_bytes(ex["subject"]),
+                    strip_null_bytes(ex["level"]),
+                    len(eligible),
+                    att_count,
+                    len(pending_names),
+                    ", ".join(pending_names) if pending_names else "All attempted",
+                ])
+        filename = "attempt_summary.xlsx"
+
+    elif section == "non_attempted":
+        ws.title = "Non-Attempted"
+        ws.append(["Student Name", "Email", "Class Level", "Pending Exam", "Subject"])
+        for ex in exams:
+            ex_lvl = normalize_level(ex["level"])
+            eligible = [st for st in students if normalize_level(st["class_levels"] or "") == ex_lvl]
+            att_ids = submitted_by_exam.get(ex["id"], set())
+            for st in eligible:
+                if st["id"] not in att_ids:
+                    if matches_filters([st["full_name"], st["email"], st["class_levels"], ex["title"], ex["subject"]], ex["subject"], ex["level"]):
+                        ws.append([
+                            strip_null_bytes(st["full_name"]),
+                            strip_null_bytes(st["email"]),
+                            strip_null_bytes(st["class_levels"]),
+                            strip_null_bytes(ex["title"]),
+                            strip_null_bytes(ex["subject"]),
+                        ])
+        filename = "non_attempted_tests.xlsx"
+
+    elif section == "students":
+        ws.title = "Students"
+        ws.append(["Student Name", "Email", "Class Level", "Campus", "Password"])
+        for st in students:
+            if matches_filters([st["full_name"], st["email"], st["class_levels"], st["school_campus"]], "", st["class_levels"] or ""):
+                ws.append([
+                    strip_null_bytes(st["full_name"]),
+                    strip_null_bytes(st["email"]),
+                    strip_null_bytes(st["class_levels"]),
+                    strip_null_bytes(st["school_campus"]),
+                    strip_null_bytes(st["plain_password"] or ""),
+                ])
+        filename = "students_list.xlsx"
+
+    else:
+        ws.title = "Student Scores"
+        ws.append(["Student Name", "Class Level", "Subject", "Exam Title", "Exam Level", "Score", "Total Marks", "Percentage (%)", "Submitted At"])
+        for r in raw_results:
+            if not student_matches_teacher_levels(r["student_class"], available_levels):
+                continue
+            if matches_filters([r["student_name"], r["student_class"], r["subject"], r["exam_title"], r["exam_level"]], r["subject"], r["exam_level"]):
+                ws.append([
+                    strip_null_bytes(r["student_name"]),
+                    strip_null_bytes(r["student_class"]),
+                    strip_null_bytes(r["subject"]),
+                    strip_null_bytes(r["exam_title"]),
+                    strip_null_bytes(r["exam_level"]),
+                    int(r["score"]),
+                    int(r["total_marks"]),
+                    float(calc_percentage(r["score"], r["total_marks"])),
+                    strip_null_bytes(r["submitted_at"]),
+                ])
+        filename = "student_scores.xlsx"
 
     buf = BytesIO()
     wb.save(buf)
     buf.seek(0)
-
     return send_file(
         buf,
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
-        download_name="student_scores.xlsx",
+        download_name=filename,
     )
 
 
