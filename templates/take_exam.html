@@ -1,103 +1,126 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="card">
-  <div style="text-align:center; border-bottom: 2px solid #0f294a; padding-bottom: 10px; margin-bottom: 16px;">
-    <div style="font-weight:900; font-size:1.25rem; color:#0f294a;">FEZA SCHOOLS</div>
-    <div style="font-size:0.9rem;">{{ exam.title }} — {{ exam.subject }} ({{ exam.level }})</div>
-    <div style="font-size:0.85rem; color:#475569;">Date: {{ today_date }} | Duration: {{ exam.duration_minutes }} Minutes | Examiner: {{ exam.teacher_name }}</div>
-  </div>
+  <h2>{{ exam.title }}</h2>
+  <p>
+    <strong>Subject:</strong> {{ exam.subject }} |
+    <strong>Class Level:</strong> {{ exam.level }} |
+    <strong>Teacher:</strong> {{ exam.teacher_name }} |
+    <strong>Duration:</strong> {{ exam.duration_minutes }} mins |
+    <strong>Date:</strong> {{ today_date }}
+  </p>
 
-  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px;">
-    <div>
-      <strong>Candidate:</strong> {{ session.get("full_name") }} |
-      <strong>Class Level:</strong> {{ session.get("class_levels") }}
+  {% if not submission %}
+    <div id="timer-box" style="padding: 10px 14px; border-radius: 8px; background: #fef3c7; border: 1px solid #f59e0b; margin-bottom: 14px; font-weight: 700; color: #92400e;">
+      Time Remaining: <span id="countdown-display">--:--</span>
     </div>
-    {% if not submission %}
-      <div id="timer_box" style="padding:8px 14px; border-radius:6px; background:#0f294a; color:#ffffff; font-weight:700;">
-        Time Remaining: <span id="countdown_display">--:--</span>
-      </div>
-    {% endif %}
-  </div>
+  {% endif %}
+</div>
 
-  {% if submission %}
-    <div class="flash success" style="padding:12px; border-radius:6px; background:#dcfce7; color:#166534; margin-bottom:16px;">
-      <strong>Submitted:</strong> You scored <strong>{{ submission.score }} / {{ submission.total_marks }}</strong> on {{ submission.submitted_at }}.
-    </div>
+{% if submission %}
+  <div class="card">
+    <h3>Exam Completed</h3>
+    <p><strong>Score:</strong> {{ submission.score }} / {{ submission.total_marks }}</p>
+    <p><strong>Submitted At:</strong> {{ submission.submitted_at }}</p>
     <a class="btn" href="{{ url_for('student_dashboard') }}">Back to Student Dashboard</a>
-  {% else %}
-    <form id="exam_form" method="POST">
-      <input type="hidden" id="auto_submitted_input" name="auto_submitted" value="0" />
+  </div>
+{% else %}
+  <form id="exam-form" method="POST">
+    <input type="hidden" id="auto-submitted-input" name="auto_submitted" value="0" />
 
-      {% for q in questions %}
-        <div style="margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #e2e8f0;">
-          <p><strong>Q{{ loop.index }}.</strong> {{ q.question_text }}</p>
-          <div style="display:flex; flex-direction:column; gap:8px; margin-left:12px;">
-            <label><input type="radio" name="q_{{ loop.index0 }}" value="A" /> A. {{ q.option_a }}</label>
-            <label><input type="radio" name="q_{{ loop.index0 }}" value="B" /> B. {{ q.option_b }}</label>
-            <label><input type="radio" name="q_{{ loop.index0 }}" value="C" /> C. {{ q.option_c }}</label>
-            <label><input type="radio" name="q_{{ loop.index0 }}" value="D" /> D. {{ q.option_d }}</label>
+    {% for q in questions %}
+      <div class="card">
+        <p><strong>Question {{ loop.index }}:</strong> {{ q.question_text }}</p>
+
+        {% if q.diagram_svg %}
+          <div style="margin: 12px 0; padding: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; overflow-x: auto;">
+            {{ q.diagram_svg | safe }}
           </div>
-        </div>
-      {% endfor %}
+        {% endif %}
 
+        <label style="display: block; margin: 8px 0; cursor: pointer;">
+          <input type="radio" name="q_{{ loop.index0 }}" value="A" />
+          <strong>A.</strong> {{ q.option_a }}
+        </label>
+
+        <label style="display: block; margin: 8px 0; cursor: pointer;">
+          <input type="radio" name="q_{{ loop.index0 }}" value="B" />
+          <strong>B.</strong> {{ q.option_b }}
+        </label>
+
+        <label style="display: block; margin: 8px 0; cursor: pointer;">
+          <input type="radio" name="q_{{ loop.index0 }}" value="C" />
+          <strong>C.</strong> {{ q.option_c }}
+        </label>
+
+        <label style="display: block; margin: 8px 0; cursor: pointer;">
+          <input type="radio" name="q_{{ loop.index0 }}" value="D" />
+          <strong>D.</strong> {{ q.option_d }}
+        </label>
+      </div>
+    {% endfor %}
+
+    <div class="card">
       <button type="submit" class="btn">Submit Exam</button>
-    </form>
+    </div>
+  </form>
 
-    <script>
-      (function () {
-        let remaining = Number({{ remaining_seconds | default(60) }});
-        const display = document.getElementById("countdown_display");
-        const timerBox = document.getElementById("timer_box");
-        const form = document.getElementById("exam_form");
-        const autoInput = document.getElementById("auto_submitted_input");
-        let submitted = false;
+  <script>
+    (function () {
+      let remaining = {{ remaining_seconds | int }};
+      const display = document.getElementById("countdown-display");
+      const form = document.getElementById("exam-form");
+      const autoInput = document.getElementById("auto-submitted-input");
+      let submitted = false;
 
-        function formatTime(sec) {
-          const safeSec = Math.max(0, sec);
-          const hrs = Math.floor(safeSec / 3600);
-          const mins = Math.floor((safeSec % 3600) / 60);
-          const secs = safeSec % 60;
-          if (hrs > 0) {
-            return (
-              String(hrs).padStart(2, "0") + ":" +
-              String(mins).padStart(2, "0") + ":" +
-              String(secs).padStart(2, "0")
-            );
-          }
-          return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+      function formatTime(sec) {
+        const safeSec = Math.max(0, sec);
+        const mins = Math.floor(safeSec / 60);
+        const secs = safeSec % 60;
+        return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+      }
+
+      function submitNow(isAuto) {
+        if (submitted) return;
+        submitted = true;
+        if (isAuto && autoInput) {
+          autoInput.value = "1";
         }
-
-        function triggerAutoSubmit() {
-          if (submitted || !form) return;
-          submitted = true;
-          if (autoInput) autoInput.value = "1";
+        if (form) {
           form.submit();
         }
+      }
 
+      if (display) {
+        display.textContent = formatTime(remaining);
+      }
+
+      if (remaining <= 0) {
+        submitNow(true);
+        return;
+      }
+
+      const interval = setInterval(function () {
+        remaining -= 1;
         if (display) {
           display.textContent = formatTime(remaining);
         }
-
         if (remaining <= 0) {
-          triggerAutoSubmit();
-          return;
+          clearInterval(interval);
+          submitNow(true);
         }
+      }, 1000);
+    })();
+  </script>
+{% endif %}
 
-        const intervalId = setInterval(function () {
-          remaining -= 1;
-          if (display) {
-            display.textContent = formatTime(remaining);
-          }
-          if (remaining <= 60 && timerBox) {
-            timerBox.style.background = "#991b1b";
-          }
-          if (remaining <= 0) {
-            clearInterval(intervalId);
-            triggerAutoSubmit();
-          }
-        }, 1000);
-      })();
-    </script>
-  {% endif %}
-</div>
+<script>
+  window.MathJax = {
+    tex: {
+      inlineMath: [['$', '$'], ['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']]
+    }
+  };
+</script>
+<script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 {% endblock %}
