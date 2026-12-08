@@ -11,13 +11,28 @@ import contextlib
 from io import BytesIO, StringIO
 from datetime import datetime, timezone
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
+from flask import (
+    Flask,
+    render_template,
+    request,
+    redirect,
+    url_for,
+    session,
+    flash,
+    jsonify,
+    send_file,
+)
 from werkzeug.security import generate_password_hash, check_password_hash
 from pydantic import BaseModel, Field
 from google import genai
 from pypdf import PdfReader
 from docx import Document
 from pptx import Presentation
+from openpyxl import Workbook
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 USE_POSTGRES = DATABASE_URL.startswith("postgres")
@@ -165,6 +180,12 @@ def calc_percentage(score, total_marks) -> float:
     if not total_marks or int(total_marks) <= 0:
         return 0.0
     return round((float(score) / float(total_marks)) * 100.0, 1)
+
+
+def _strip_latex_for_pdf(text: str) -> str:
+    cleaned = strip_null_bytes(text or "")
+    cleaned = cleaned.replace("$$", "").replace("$", "")
+    return cleaned.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def get_db():
@@ -890,6 +911,222 @@ def delete_student(student_id):
         conn.close()
 
     return redirect(url_for("teacher_dashboard"))
+
+
+@app.route("/teacher/exam/<int:exam_id>/export-pdf")
+@login_required(role="teacher")
+def export_exam_pdf(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            "SELECT * FROM exams WHERE id = ? AND teacher_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        if not exam:
+            flash("Exam not found or unauthorized.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        questions = []
+        if exam["shared_questions_json"]:
+            raw_questions = json.loads(strip_null_bytes(exam["shared_questions_json"]))
+            for q in raw_questions:
+                item = dict(q)
+                item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+                questions.append(item)
+        else:
+            variants = query_all(
+                conn,
+                """SELECT v.questions_json
+                   FROM student_exam_variants v
+                   WHERE v.exam_id = ?
+                   ORDER BY v.id ASC""",
+                (exam_id,),
+            )
+            if variants:
+                raw_questions = json.loads(strip_null_bytes(variants[0]["questions_json"]))
+                for q in raw_questions:
+                    item = dict(q)
+                    item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+                    questions.append(item)
+    finally:
+        conn.close()
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=2 * cm,
+        rightMargin=2 * cm,
+        topMargin=2 * cm,
+        bottomMargin=2 * cm,
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "ExamTitle",
+        parent=styles["Heading1"],
+        fontSize=15,
+        spaceAfter=6,
+    )
+    meta_style = ParagraphStyle(
+        "ExamMeta",
+        parent=styles["Normal"],
+        fontSize=9.5,
+        textColor="#334155",
+        spaceAfter=10,
+    )
+    q_style = ParagraphStyle(
+        "QuestionText",
+        parent=styles["Normal"],
+        fontSize=10.5,
+        leading=14,
+        spaceBefore=8,
+        spaceAfter=4,
+    )
+    opt_style = ParagraphStyle(
+        "OptionText",
+        parent=styles["Normal"],
+        fontSize=10,
+        leftIndent=14,
+        leading=13,
+        spaceAfter=2,
+    )
+    ans_style = ParagraphStyle(
+        "AnswerText",
+        parent=styles["Normal"],
+        fontSize=9.5,
+        textColor="#15803d",
+        leftIndent=14,
+        spaceTop=3,
+        spaceAfter=8,
+    )
+
+    story = [
+        Paragraph(_strip_latex_for_pdf(exam["title"]), title_style),
+        Paragraph(
+            f"<b>Subject:</b> {_strip_latex_for_pdf(exam['subject'])} &nbsp;|&nbsp; "
+            f"<b>Level:</b> {_strip_latex_for_pdf(exam['level'])} &nbsp;|&nbsp; "
+            f"<b>Duration:</b> {exam['duration_minutes']} mins &nbsp;|&nbsp; "
+            f"<b>Questions:</b> {len(questions)}",
+            meta_style,
+        ),
+        HRFlowable(width="100%", thickness=1, color="#cbd5e1"),
+        Spacer(1, 8),
+    ]
+
+    for idx, q in enumerate(questions, start=1):
+        q_text = _strip_latex_for_pdf(q.get("question_text", ""))
+        story.append(Paragraph(f"<b>Q{idx}.</b> {q_text}", q_style))
+
+        if q.get("diagram_svg"):
+            story.append(
+                Paragraph("<i>[Includes inline diagram — view in Exam Preview / Portal]</i>", meta_style)
+            )
+
+        qtype = (q.get("question_type") or "mcq").strip().lower()
+        if qtype == "code":
+            lang = _strip_latex_for_pdf((q.get("code_language") or "python").upper())
+            story.append(Paragraph(f"<i>Coding Question ({lang}) — Write program code in answer sheet / Code Lab.</i>", opt_style))
+            if q.get("starter_code"):
+                starter = _strip_latex_for_pdf(q["starter_code"]).replace("\n", "<br/>")
+                story.append(Paragraph(f"<font name='Courier' size='9'>{starter}</font>", opt_style))
+        else:
+            for letter, key in [("A", "option_a"), ("B", "option_b"), ("C", "option_c"), ("D", "option_d")]:
+                opt_val = _strip_latex_for_pdf(q.get(key, ""))
+                story.append(Paragraph(f"<b>{letter}.</b> {opt_val}", opt_style))
+
+        if q.get("correct_option"):
+            story.append(
+                Paragraph(f"<b>Marking Key:</b> {_strip_latex_for_pdf(str(q['correct_option']))}", ans_style)
+            )
+
+    doc.build(story)
+    buf.seek(0)
+
+    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", (exam["title"] or "exam").strip().lower()).strip("_") or "exam"
+    return send_file(
+        buf,
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"{safe_slug}.pdf",
+    )
+
+
+@app.route("/teacher/results/export-excel")
+@login_required(role="teacher")
+def export_results_excel():
+    subject_filter = normalize_subject(request.args.get("subject", ""))
+    level_filter = normalize_level(request.args.get("level", ""))
+    exam_filter = strip_null_bytes(request.args.get("exam", "")).strip().lower()
+    student_filter = strip_null_bytes(request.args.get("student", "")).strip().lower()
+
+    conn = get_db()
+    try:
+        available_levels = get_teacher_available_levels(conn, session["user_id"])
+        raw_results = query_all(
+            conn,
+            """SELECT s.*, u.full_name AS student_name, u.class_levels AS student_class,
+                      e.title AS exam_title, e.subject, e.level AS exam_level
+               FROM submissions s
+               JOIN users u ON s.student_id = u.id
+               JOIN exams e ON s.exam_id = e.id
+               WHERE e.teacher_id = ?
+               ORDER BY s.submitted_at DESC""",
+            (session["user_id"],),
+        )
+    finally:
+        conn.close()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Student Scores"
+    ws.append([
+        "Student Name",
+        "Class Level",
+        "Subject",
+        "Exam Title",
+        "Exam Level",
+        "Score",
+        "Total Marks",
+        "Percentage (%)",
+        "Submitted At",
+    ])
+
+    for r in raw_results:
+        if not student_matches_teacher_levels(r["student_class"], available_levels):
+            continue
+        if subject_filter and normalize_subject(r["subject"]) != subject_filter:
+            continue
+        if level_filter and normalize_level(r["exam_level"]) != level_filter:
+            continue
+        if exam_filter and exam_filter not in (r["exam_title"] or "").lower():
+            continue
+        if student_filter and student_filter not in (r["student_name"] or "").lower():
+            continue
+
+        pct = calc_percentage(r["score"], r["total_marks"])
+        ws.append([
+            strip_null_bytes(r["student_name"]),
+            strip_null_bytes(r["student_class"]),
+            strip_null_bytes(r["subject"]),
+            strip_null_bytes(r["exam_title"]),
+            strip_null_bytes(r["exam_level"]),
+            int(r["score"]),
+            int(r["total_marks"]),
+            float(pct),
+            strip_null_bytes(r["submitted_at"]),
+        ])
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    return send_file(
+        buf,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name="student_scores.xlsx",
+    )
 
 
 @app.route("/logout")
