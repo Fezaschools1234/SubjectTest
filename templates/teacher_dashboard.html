@@ -2,6 +2,121 @@
 {% block content %}
 {% set total_not_attempted = non_attempted_rows | length %}
 
+<style>
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  .summary-card {
+    position: relative;
+    text-align: left;
+    cursor: pointer;
+    margin: 0;
+    padding: 16px 18px;
+    border-radius: 12px;
+    border: 1px solid #dbe2ea;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    box-shadow: 0 2px 6px rgba(15, 41, 74, 0.05);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+  }
+
+  .summary-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px rgba(15, 41, 74, 0.1);
+    border-color: #64748b;
+  }
+
+  .summary-card.is-active {
+    border: 2px solid #0f294a;
+    background: linear-gradient(180deg, #eff6ff 0%, #dbeafe 100%);
+    box-shadow: 0 10px 22px rgba(15, 41, 74, 0.14);
+  }
+
+  .summary-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #475569;
+  }
+
+  .summary-value {
+    font-size: 1.45rem;
+    font-weight: 900;
+    margin-top: 6px;
+    color: #0f294a;
+    line-height: 1.2;
+  }
+
+  .summary-value.is-success {
+    color: #15803d;
+  }
+
+  .summary-value.is-danger {
+    color: #b91c1c;
+  }
+
+  .summary-hint {
+    margin-top: 8px;
+    font-size: 0.78rem;
+    color: #64748b;
+    font-weight: 600;
+  }
+
+  .spa-stage {
+    margin-top: 18px;
+  }
+
+  .spa-panel {
+    display: none;
+    animation: panelFadeIn 0.2s ease;
+    border-top: 4px solid #0f294a;
+  }
+
+  .spa-panel.is-visible {
+    display: block;
+  }
+
+  .spa-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  .spa-close-pill {
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .spa-close-pill:hover {
+    background: #e2e8f0;
+    color: #0f294a;
+  }
+
+  @keyframes panelFadeIn {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+</style>
+
 <div class="card">
   <h2>Teacher Dashboard — {{ session.get("full_name") }}</h2>
   <p>
@@ -10,367 +125,340 @@
     <strong>Levels Taught:</strong> {{ class_levels | join(", ") }}
   </p>
 
-  <!-- Summary Cards (Click any summary card to open that area) -->
-  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 16px;">
-    <button type="button" class="spa-trigger card" data-target="panel-create"
-            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #0f294a; background: #f8fafc;">
-      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Create Assessment</div>
-      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">+ New Exam</div>
-      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Click to open builder</div>
+  <!-- Decorated Summary Cards (Click any summary to display its area below) -->
+  <div class="summary-grid" role="tablist" aria-label="Teacher Dashboard Sections">
+    <button type="button" class="summary-card spa-trigger" data-target="panel-create" aria-controls="panel-create">
+      <div class="summary-label">Create Assessment</div>
+      <div class="summary-value">+ New Exam</div>
+      <div class="summary-hint">Click to open exam builder</div>
     </button>
 
-    <button type="button" class="spa-trigger card" data-target="panel-summary"
-            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
-      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Attempt Summary</div>
-      <div style="font-size: 1.25rem; font-weight: 800; color: #15803d; margin-top: 4px;">{{ results | length }} Done</div>
-      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Across {{ exams | length }} test(s)</div>
+    <button type="button" class="summary-card spa-trigger" data-target="panel-summary" aria-controls="panel-summary">
+      <div class="summary-label">Attempt Summary</div>
+      <div class="summary-value is-success">{{ results | length }} Done</div>
+      <div class="summary-hint">Across {{ exams | length }} test(s) &bull; Click to view</div>
     </button>
 
-    <button type="button" class="spa-trigger card" data-target="panel-non-attempted"
-            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
-      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Non-Attempted Tests</div>
-      <div style="font-size: 1.25rem; font-weight: 800; color: #b91c1c; margin-top: 4px;">{{ total_not_attempted }}</div>
-      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Pending student attempts</div>
+    <button type="button" class="summary-card spa-trigger" data-target="panel-non-attempted" aria-controls="panel-non-attempted">
+      <div class="summary-label">Non-Attempted Tests</div>
+      <div class="summary-value is-danger">{{ total_not_attempted }}</div>
+      <div class="summary-hint">Pending attempts &bull; Click to view</div>
     </button>
 
-    <button type="button" class="spa-trigger card" data-target="panel-exams"
-            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
-      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Published Exams</div>
-      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">{{ exams | length }}</div>
-      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">View created papers</div>
+    <button type="button" class="summary-card spa-trigger" data-target="panel-exams" aria-controls="panel-exams">
+      <div class="summary-label">Published Exams</div>
+      <div class="summary-value">{{ exams | length }}</div>
+      <div class="summary-hint">Created papers &bull; Click to view</div>
     </button>
 
-    <button type="button" class="spa-trigger card" data-target="panel-results"
-            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
-      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Results &amp; Marks</div>
-      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">{{ results | length }}</div>
-      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">Scores &amp; percentages</div>
+    <button type="button" class="summary-card spa-trigger" data-target="panel-results" aria-controls="panel-results">
+      <div class="summary-label">Results &amp; Marks</div>
+      <div class="summary-value">{{ results | length }}</div>
+      <div class="summary-hint">Scores &amp; % &bull; Click to view</div>
     </button>
 
-    <button type="button" class="spa-trigger card" data-target="panel-students"
-            style="text-align: left; cursor: pointer; margin: 0; border: 2px solid #cbd5e1; background: #ffffff;">
-      <div style="font-size: 0.8rem; color: #475569; text-transform: uppercase;">Students &amp; Passwords</div>
-      <div style="font-size: 1.25rem; font-weight: 800; color: #0f294a; margin-top: 4px;">{{ students | length }}</div>
-      <div style="font-size: 0.8rem; color: #334155; margin-top: 4px;">View &amp; reset passwords</div>
+    <button type="button" class="summary-card spa-trigger" data-target="panel-students" aria-controls="panel-students">
+      <div class="summary-label">Students &amp; Passwords</div>
+      <div class="summary-value">{{ students | length }}</div>
+      <div class="summary-hint">Accounts &amp; reset &bull; Click to view</div>
     </button>
-  </div>
-
-  <!-- Action Buttons Bar -->
-  <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; align-items: center;">
-    <button type="button" class="btn spa-trigger" data-target="panel-create">Create Test</button>
-    <button type="button" class="btn spa-trigger" data-target="panel-summary">Attempt Summary</button>
-    <button type="button" class="btn spa-trigger" data-target="panel-non-attempted">Non-Attempted Tests</button>
-    <button type="button" class="btn spa-trigger" data-target="panel-exams">Published Exams</button>
-    <button type="button" class="btn spa-trigger" data-target="panel-results">See Results</button>
-    <button type="button" class="btn spa-trigger" data-target="panel-students">Students &amp; Passwords</button>
-    <button type="button" id="spa-close-btn" class="btn" style="display: none; background: #475569;">Close Panel</button>
   </div>
 </div>
 
-<!-- Single-Page Target Panels (Hidden until clicked) -->
-<div id="panel-create" class="spa-panel card" style="display: none;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="margin: 0;">Create AI Exam Paper</h3>
-    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
-  </div>
+<!-- Single-Page Display Area Below Summaries -->
+<div id="spa-stage" class="spa-stage">
+  <div id="panel-create" class="spa-panel card">
+    <div class="spa-panel-header">
+      <h3 style="margin: 0;">Create AI Exam Paper</h3>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
 
-  <form method="POST" enctype="multipart/form-data" style="margin-top: 12px;">
-    <label for="title">Assessment / Exam Title</label>
-    <input type="text" id="title" name="title" placeholder="e.g. TERMINAL EXAMINATION — COMPUTER SCIENCE" required />
+    <form method="POST" enctype="multipart/form-data">
+      <label for="title">Assessment / Exam Title</label>
+      <input type="text" id="title" name="title" placeholder="e.g. TERMINAL EXAMINATION — COMPUTER SCIENCE" required />
 
-    <label for="subject">Select Subject (Only Your Registered Teaching Subject(s))</label>
-    <select id="subject" name="subject" required>
-      {% for subj in subjects %}
-        <option value="{{ subj }}">{{ subj.title() }}</option>
-      {% endfor %}
-    </select>
-
-    <label for="level">Target Class Level (Only Students of This Level Will See It)</label>
-    <select id="level" name="level" required>
-      {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
-        <option value="{{ lvl }}" {% if lvl == "FORM SIX" %}selected{% endif %}>{{ lvl.title() }}</option>
-      {% endfor %}
-    </select>
-
-    <label for="duration_minutes">Duration (Minutes)</label>
-    <input type="number" id="duration_minutes" name="duration_minutes" value="60" min="1" required />
-
-    <label for="num_questions">Number of MCQ Questions</label>
-    <input type="number" id="num_questions" name="num_questions" value="10" min="1" max="50" required />
-
-    <label for="distribution_mode">Question Distribution Mode</label>
-    <select id="distribution_mode" name="distribution_mode">
-      <option value="same">Same Questions for All Students in Selected Level</option>
-      <option value="different">Unique Variant per Student in Selected Level</option>
-    </select>
-
-    <label for="notes_file">Upload Source Notes (.pptx, .docx, .pdf)</label>
-    <input type="file" id="notes_file" name="notes_file" accept=".pptx,.docx,.pdf" />
-
-    <label for="source_notes">Or Type / Paste Notes &amp; Reference Material</label>
-    <textarea id="source_notes" name="source_notes" rows="6" placeholder="Paste topic notes or syllabus material here..."></textarea>
-
-    <button type="submit" class="btn" style="margin-top: 14px;">Generate &amp; Publish AI Exam Paper</button>
-  </form>
-</div>
-
-<div id="panel-summary" class="spa-panel card" style="display: none;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="margin: 0;">Test Attempt Summary (Attempted vs. Not Attempted)</h3>
-    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
-  </div>
-
-  {% if exam_summaries %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
-      <thead>
-        <tr>
-          <th>Test / Exam Title</th>
-          <th>Subject</th>
-          <th>Class Level</th>
-          <th>Eligible Students</th>
-          <th>Attempted</th>
-          <th>Not Attempted</th>
-          <th>Students Who Have Not Attempted</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for s in exam_summaries %}
-          <tr>
-            <td><strong>{{ s.title }}</strong></td>
-            <td>{{ s.subject }}</td>
-            <td>{{ s.level }}</td>
-            <td>{{ s.eligible_count }}</td>
-            <td><strong style="color: #15803d;">{{ s.attempted_count }}</strong></td>
-            <td><strong style="color: #b91c1c;">{{ s.not_attempted_count }}</strong></td>
-            <td>
-              {% if s.not_attempted_names %}
-                {{ s.not_attempted_names | join(", ") }}
-              {% else %}
-                <span>All eligible students attempted</span>
-              {% endif %}
-            </td>
-          </tr>
+      <label for="subject">Select Subject (Only Your Registered Teaching Subject(s))</label>
+      <select id="subject" name="subject" required>
+        {% for subj in subjects %}
+          <option value="{{ subj }}">{{ subj.title() }}</option>
         {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin-top: 12px;">No test attempt summaries available yet.</p>
-  {% endif %}
-</div>
+      </select>
 
-<div id="panel-non-attempted" class="spa-panel card" style="display: none;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="margin: 0;">Non-Attempted Tests / Quizzes by Student</h3>
-    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+      <label for="level">Target Class Level (Only Students of This Level Will See It)</label>
+      <select id="level" name="level" required>
+        {% for lvl in class_levels or ["FORM ONE", "FORM TWO", "FORM THREE", "FORM FIVE", "FORM SIX"] %}
+          <option value="{{ lvl }}" {% if lvl == "FORM SIX" %}selected{% endif %}>{{ lvl.title() }}</option>
+        {% endfor %}
+      </select>
+
+      <label for="duration_minutes">Duration (Minutes)</label>
+      <input type="number" id="duration_minutes" name="duration_minutes" value="60" min="1" required />
+
+      <label for="num_questions">Number of MCQ Questions</label>
+      <input type="number" id="num_questions" name="num_questions" value="10" min="1" max="50" required />
+
+      <label for="distribution_mode">Question Distribution Mode</label>
+      <select id="distribution_mode" name="distribution_mode">
+        <option value="same">Same Questions for All Students in Selected Level</option>
+        <option value="different">Unique Variant per Student in Selected Level</option>
+      </select>
+
+      <label for="notes_file">Upload Source Notes (.pptx, .docx, .pdf)</label>
+      <input type="file" id="notes_file" name="notes_file" accept=".pptx,.docx,.pdf" />
+
+      <label for="source_notes">Or Type / Paste Notes &amp; Reference Material</label>
+      <textarea id="source_notes" name="source_notes" rows="6" placeholder="Paste topic notes or syllabus material here..."></textarea>
+
+      <button type="submit" class="btn" style="margin-top: 14px;">Generate &amp; Publish AI Exam Paper</button>
+    </form>
   </div>
 
-  {% if non_attempted_rows %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
-      <thead>
-        <tr>
-          <th>Student Name</th>
-          <th>Email</th>
-          <th>Class Level</th>
-          <th>Pending Test / Quiz</th>
-          <th>Subject</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in non_attempted_rows %}
-          <tr>
-            <td><strong>{{ item.student_name }}</strong></td>
-            <td>{{ item.student_email }}</td>
-            <td>{{ item.student_class }}</td>
-            <td>{{ item.exam_title }}</td>
-            <td>{{ item.subject }}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin-top: 12px;">No pending non-attempted tests found for your exams.</p>
-  {% endif %}
-</div>
+  <div id="panel-summary" class="spa-panel card">
+    <div class="spa-panel-header">
+      <h3 style="margin: 0;">Test Attempt Summary (Attempted vs. Not Attempted)</h3>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
 
-<div id="panel-exams" class="spa-panel card" style="display: none;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="margin: 0;">Published Exams</h3>
-    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+    {% if exam_summaries %}
+      <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+        <thead>
+          <tr>
+            <th>Test / Exam Title</th>
+            <th>Subject</th>
+            <th>Class Level</th>
+            <th>Eligible Students</th>
+            <th>Attempted</th>
+            <th>Not Attempted</th>
+            <th>Students Who Have Not Attempted</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in exam_summaries %}
+            <tr>
+              <td><strong>{{ s.title }}</strong></td>
+              <td>{{ s.subject }}</td>
+              <td>{{ s.level }}</td>
+              <td>{{ s.eligible_count }}</td>
+              <td><strong style="color: #15803d;">{{ s.attempted_count }}</strong></td>
+              <td><strong style="color: #b91c1c;">{{ s.not_attempted_count }}</strong></td>
+              <td>
+                {% if s.not_attempted_names %}
+                  {{ s.not_attempted_names | join(", ") }}
+                {% else %}
+                  <span>All eligible students attempted</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No test attempt summaries available yet.</p>
+    {% endif %}
   </div>
 
-  {% if exams %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
-      <thead>
-        <tr>
-          <th>Title</th>
-          <th>Subject</th>
-          <th>Class Level</th>
-          <th>Duration</th>
-          <th>Questions</th>
-          <th>Mode</th>
-          <th>Created</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for e in exams %}
-          <tr>
-            <td>{{ e.title }}</td>
-            <td><strong>{{ e.subject }}</strong></td>
-            <td><strong>{{ e.level }}</strong></td>
-            <td>{{ e.duration_minutes }} mins</td>
-            <td>{{ e.num_questions }}</td>
-            <td>{{ e.distribution_mode }}</td>
-            <td>{{ e.created_at }}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin-top: 12px;">No exams created yet.</p>
-  {% endif %}
-</div>
+  <div id="panel-non-attempted" class="spa-panel card">
+    <div class="spa-panel-header">
+      <h3 style="margin: 0;">Non-Attempted Tests / Quizzes by Student</h3>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
 
-<div id="panel-results" class="spa-panel card" style="display: none;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="margin: 0;">Student Submissions &amp; Gradebook</h3>
-    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+    {% if non_attempted_rows %}
+      <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+        <thead>
+          <tr>
+            <th>Student Name</th>
+            <th>Email</th>
+            <th>Class Level</th>
+            <th>Pending Test / Quiz</th>
+            <th>Subject</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in non_attempted_rows %}
+            <tr>
+              <td><strong>{{ item.student_name }}</strong></td>
+              <td>{{ item.student_email }}</td>
+              <td>{{ item.student_class }}</td>
+              <td>{{ item.exam_title }}</td>
+              <td>{{ item.subject }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No pending non-attempted tests found for your exams.</p>
+    {% endif %}
   </div>
 
-  {% if results %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
-      <thead>
-        <tr>
-          <th>Student</th>
-          <th>Class Level</th>
-          <th>Subject</th>
-          <th>Exam</th>
-          <th>Exam Level</th>
-          <th>Score</th>
-          <th>Percentage (%)</th>
-          <th>Submitted At</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for r in results %}
-          <tr>
-            <td>{{ r.student_name }}</td>
-            <td>{{ r.student_class }}</td>
-            <td>{{ r.subject }}</td>
-            <td>{{ r.exam_title }}</td>
-            <td>{{ r.exam_level }}</td>
-            <td><strong>{{ r.score }} / {{ r.total_marks }}</strong></td>
-            <td><strong>{{ r.percentage }}%</strong></td>
-            <td>{{ r.submitted_at }}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin-top: 12px;">No submissions recorded yet.</p>
-  {% endif %}
-</div>
+  <div id="panel-exams" class="spa-panel card">
+    <div class="spa-panel-header">
+      <h3 style="margin: 0;">Published Exams</h3>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
 
-<div id="panel-students" class="spa-panel card" style="display: none;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="margin: 0;">Registered Students, Passwords &amp; Password Reset</h3>
-    <button type="button" class="btn spa-close-inline" style="background: #475569; padding: 6px 12px;">Close</button>
+    {% if exams %}
+      <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Subject</th>
+            <th>Class Level</th>
+            <th>Duration</th>
+            <th>Questions</th>
+            <th>Mode</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for e in exams %}
+            <tr>
+              <td>{{ e.title }}</td>
+              <td><strong>{{ e.subject }}</strong></td>
+              <td><strong>{{ e.level }}</strong></td>
+              <td>{{ e.duration_minutes }} mins</td>
+              <td>{{ e.num_questions }}</td>
+              <td>{{ e.distribution_mode }}</td>
+              <td>{{ e.created_at }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No exams created yet.</p>
+    {% endif %}
   </div>
 
-  {% if students %}
-    <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse; margin-top: 12px;">
-      <thead>
-        <tr>
-          <th>Student Name</th>
-          <th>Email</th>
-          <th>Class Level</th>
-          <th>Campus</th>
-          <th>Password</th>
-          <th>Reset Password</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for st in students %}
+  <div id="panel-results" class="spa-panel card">
+    <div class="spa-panel-header">
+      <h3 style="margin: 0;">Student Submissions &amp; Gradebook</h3>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    {% if results %}
+      <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+        <thead>
           <tr>
-            <td><strong>{{ st.full_name }}</strong></td>
-            <td>{{ st.email }}</td>
-            <td>{{ st.class_levels }}</td>
-            <td>{{ st.school_campus }}</td>
-            <td><code>{{ st.plain_password or "—" }}</code></td>
-            <td>
-              <form method="POST" action="{{ url_for('teacher_reset_student_password') }}" style="display:flex; gap:6px; align-items:center; margin:0;">
-                <input type="hidden" name="student_id" value="{{ st.id }}" />
-                <input type="text" name="new_password" placeholder="New password" required style="width:140px; margin:0;" />
-                <button type="submit" class="btn" style="padding:6px 10px;">Reset</button>
-              </form>
-            </td>
+            <th>Student</th>
+            <th>Class Level</th>
+            <th>Subject</th>
+            <th>Exam</th>
+            <th>Exam Level</th>
+            <th>Score</th>
+            <th>Percentage (%)</th>
+            <th>Submitted At</th>
           </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin-top: 12px;">No students registered yet.</p>
-  {% endif %}
+        </thead>
+        <tbody>
+          {% for r in results %}
+            <tr>
+              <td>{{ r.student_name }}</td>
+              <td>{{ r.student_class }}</td>
+              <td>{{ r.subject }}</td>
+              <td>{{ r.exam_title }}</td>
+              <td>{{ r.exam_level }}</td>
+              <td><strong>{{ r.score }} / {{ r.total_marks }}</strong></td>
+              <td><strong>{{ r.percentage }}%</strong></td>
+              <td>{{ r.submitted_at }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No submissions recorded yet.</p>
+    {% endif %}
+  </div>
+
+  <div id="panel-students" class="spa-panel card">
+    <div class="spa-panel-header">
+      <h3 style="margin: 0;">Registered Students, Passwords &amp; Password Reset</h3>
+      <button type="button" class="spa-close-pill spa-close-inline">Hide</button>
+    </div>
+
+    {% if students %}
+      <table border="1" cellpadding="8" cellspacing="0" style="width:100%; border-collapse:collapse;">
+        <thead>
+          <tr>
+            <th>Student Name</th>
+            <th>Email</th>
+            <th>Class Level</th>
+            <th>Campus</th>
+            <th>Password</th>
+            <th>Reset Password</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for st in students %}
+            <tr>
+              <td><strong>{{ st.full_name }}</strong></td>
+              <td>{{ st.email }}</td>
+              <td>{{ st.class_levels }}</td>
+              <td>{{ st.school_campus }}</td>
+              <td><code>{{ st.plain_password or "—" }}</code></td>
+              <td>
+                <form method="POST" action="{{ url_for('teacher_reset_student_password') }}" style="display:flex; gap:6px; align-items:center; margin:0;">
+                  <input type="hidden" name="student_id" value="{{ st.id }}" />
+                  <input type="text" name="new_password" placeholder="New password" required style="width:140px; margin:0;" />
+                  <button type="submit" class="btn" style="padding:6px 10px;">Reset</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No students registered yet.</p>
+    {% endif %}
+  </div>
 </div>
 
 <script>
   (function () {
     const triggers = document.querySelectorAll(".spa-trigger");
     const panels = document.querySelectorAll(".spa-panel");
-    const closeBtn = document.getElementById("spa-close-btn");
     const inlineCloses = document.querySelectorAll(".spa-close-inline");
     let activePanelId = null;
 
-    function openPanel(targetId) {
+    function switchPanel(targetId) {
       if (activePanelId === targetId) {
         closeAllPanels();
         return;
       }
 
       panels.forEach((panel) => {
-        panel.style.display = panel.id === targetId ? "block" : "none";
+        panel.classList.toggle("is-visible", panel.id === targetId);
       });
 
-      triggers.forEach((btn) => {
-        const isSelected = btn.getAttribute("data-target") === targetId;
-        btn.style.outline = isSelected ? "2px solid #0f294a" : "none";
+      triggers.forEach((card) => {
+        card.classList.toggle("is-active", card.getAttribute("data-target") === targetId);
       });
 
       activePanelId = targetId;
-      if (closeBtn) {
-        closeBtn.style.display = "inline-block";
-      }
 
-      const activeEl = document.getElementById(targetId);
-      if (activeEl) {
-        activeEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const stage = document.getElementById("spa-stage");
+      if (stage) {
+        stage.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     }
 
     function closeAllPanels() {
       panels.forEach((panel) => {
-        panel.style.display = "none";
+        panel.classList.remove("is-visible");
       });
-      triggers.forEach((btn) => {
-        btn.style.outline = "none";
+      triggers.forEach((card) => {
+        card.classList.remove("is-active");
       });
       activePanelId = null;
-      if (closeBtn) {
-        closeBtn.style.display = "none";
-      }
     }
 
-    triggers.forEach((btn) => {
-      btn.addEventListener("click", function () {
+    triggers.forEach((card) => {
+      card.addEventListener("click", function () {
         const targetId = this.getAttribute("data-target");
         if (targetId) {
-          openPanel(targetId);
+          switchPanel(targetId);
         }
       });
     });
-
-    if (closeBtn) {
-      closeBtn.addEventListener("click", closeAllPanels);
-    }
 
     inlineCloses.forEach((btn) => {
       btn.addEventListener("click", closeAllPanels);
