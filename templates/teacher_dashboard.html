@@ -343,6 +343,7 @@
             <th>Questions</th>
             <th>Mode</th>
             <th>Created</th>
+            <th>Action</th>
           </tr>
         </thead>
         <tbody>
@@ -355,6 +356,11 @@
               <td>{{ e.num_questions }}</td>
               <td>{{ e.distribution_mode }}</td>
               <td>{{ e.created_at }}</td>
+              <td>
+                <a class="btn" href="{{ url_for('preview_exam', exam_id=e.id) }}" style="padding: 6px 12px; text-decoration: none; display: inline-block;">
+                  View Exam
+                </a>
+              </td>
             </tr>
           {% endfor %}
         </tbody>
