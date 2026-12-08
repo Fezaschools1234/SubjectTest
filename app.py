@@ -310,4 +310,679 @@ def login_required(role=None):
             if "user_id" not in session:
                 return redirect(url_for("login"))
             if role and session.get("role") != role:
-                flash("Unauthorized access for your account role.", "
+                flash("Unauthorized access for your account role.", "error")
+                return redirect(url_for("index"))
+            return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def extract_text_from_upload(file_storage) -> str:
+    if not file_storage or not file_storage.filename:
+        return ""
+
+    filename = file_storage.filename.lower()
+    raw_bytes = file_storage.read()
+    if not raw_bytes:
+        return ""
+
+    if filename.endswith(".pdf"):
+        reader = PdfReader(BytesIO(raw_bytes))
+        pages = []
+        for idx, page in enumerate(reader.pages, start=1):
+            text = strip_null_bytes(page.extract_text() or "").strip()
+            if text:
+                pages.append(f"--- PDF Page {idx} ---\n{text}")
+        return strip_null_bytes("\n\n".join(pages))
+
+    if filename.endswith(".docx"):
+        doc = Document(BytesIO(raw_bytes))
+        parts = [strip_null_bytes(p.text).strip() for p in doc.paragraphs if strip_null_bytes(p.text).strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                row_vals = [strip_null_bytes(cell.text).strip() for cell in row.cells if strip_null_bytes(cell.text).strip()]
+                if row_vals:
+                    parts.append(" | ".join(row_vals))
+        return strip_null_bytes("\n".join(parts))
+
+    if filename.endswith(".pptx"):
+        prs = Presentation(BytesIO(raw_bytes))
+        slides = []
+        for slide_idx, slide in enumerate(prs.slides, start=1):
+            slide_lines = []
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    txt = strip_null_bytes(shape.text_frame.text).strip()
+                    if txt:
+                        slide_lines.append(txt)
+                if shape.has_table:
+                    for row in shape.table.rows:
+                        row_vals = [strip_null_bytes(cell.text).strip() for cell in row.cells if strip_null_bytes(cell.text).strip()]
+                        if row_vals:
+                            slide_lines.append(" | ".join(row_vals))
+            if slide_lines:
+                slides.append(f"--- Slide {slide_idx} ---\n" + "\n".join(slide_lines))
+        return strip_null_bytes("\n\n".join(slides))
+
+    raise ValueError("Unsupported file format. Please upload a .pptx, .docx, or .pdf file.")
+
+
+def generate_questions_with_ai(
+    notes: str,
+    subject: str,
+    level: str,
+    count: int,
+    exam_prompt: str = "",
+    variant_seed: str = "",
+) -> list[dict]:
+    trimmed_notes = strip_null_bytes(notes)[:12000]
+    cleaned_prompt = strip_null_bytes(exam_prompt).strip()
+
+    prompt = (
+        f"You are an expert secondary school examiner writing strictly for the subject '{subject}' "
+        f"at the '{level}' class level.\n"
+        f"Generate exactly {count} high-quality, competence-based multiple-choice questions specifically "
+        f"assessing '{subject}' concepts.\n"
+        f"Teacher Custom Exam Instructions:\n"
+        f"{cleaned_prompt if cleaned_prompt else 'Create balanced analytical and application questions based on the provided material.'}\n\n"
+        f"Rules:\n"
+        f"1. Follow the Teacher Custom Exam Instructions carefully, including any requests for diagrams/images "
+        f"(e.g., logic circuits, direct memory mapping diagrams, truth/addressing blocks) or mathematical equations.\n"
+        f"2. Whenever a question involves an image or diagram requested by the teacher or needed for clarity, "
+        f"provide a clean, well-labeled inline <svg> in `diagram_svg` with clear text labels, lines, shapes, "
+        f"and a visible viewBox (e.g. viewBox='0 0 520 230'). Otherwise set `diagram_svg` to null.\n"
+        f"3. Format mathematical equations cleanly using LaTeX ($...$ for inline or $$...$$ for display).\n"
+        f"4. Each question must have 4 distinct options (A, B, C, D) with only ONE unambiguously correct answer.\n"
+        f"5. {variant_seed}\n\n"
+        f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes if trimmed_notes else 'Use standard syllabus knowledge and the teacher prompt above.'}"
+    )
+
+    last_error = None
+    for attempt in range(5):
+        try:
+            response = ai_client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": GeneratedExamPaper.model_json_schema(),
+                    "temperature": 0.75 if variant_seed else 0.45,
+                },
+            )
+            parsed = GeneratedExamPaper.model_validate_json(strip_null_bytes(response.text))
+            items = []
+            for q in parsed.questions[:count]:
+                d = q.model_dump()
+                for k, v in d.items():
+                    if isinstance(v, str):
+                        d[k] = strip_null_bytes(v)
+                d["diagram_svg"] = sanitize_svg(d.get("diagram_svg"))
+                items.append(d)
+            return items
+        except Exception as exc:
+            last_error = exc
+            err_str = str(exc)
+            is_transient = (
+                "503" in err_str
+                or "UNAVAILABLE" in err_str
+                or "429" in err_str
+                or "RESOURCE_EXHAUSTED" in err_str
+                or "500" in err_str
+                or "INTERNAL" in err_str
+            )
+            if is_transient and attempt < 4:
+                sleep_seconds = min(12, (2 ** attempt) + random.uniform(0.5, 2.0))
+                time.sleep(sleep_seconds)
+                continue
+            raise
+
+    raise last_error
+
+
+@app.route("/")
+def index():
+    if "user_id" in session:
+        if session["role"] == "teacher":
+            return redirect(url_for("teacher_dashboard"))
+        return redirect(url_for("student_dashboard"))
+    return redirect(url_for("login"))
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        full_name = strip_null_bytes(request.form.get("full_name", "")).strip().upper()
+        email = strip_null_bytes(request.form.get("email", "")).strip().lower()
+        password = strip_null_bytes(request.form.get("password", ""))
+        role = strip_null_bytes(request.form.get("role", "student")).strip().lower()
+        school_campus = strip_null_bytes(request.form.get("school_campus", "FEZA GIRLS'")).strip().upper()
+
+        if role == "teacher":
+            selected_subjects = [normalize_subject(s) for s in request.form.getlist("teacher_subjects")]
+            valid_subjects = [s for s in selected_subjects if s in SUBJECT_CHOICES]
+            if not valid_subjects:
+                flash("Please select at least one teaching subject.", "error")
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+            subject_value = ", ".join(valid_subjects)
+
+            selected_levels = [normalize_level(lvl) for lvl in request.form.getlist("teacher_levels")]
+            valid_levels = [lvl for lvl in selected_levels if lvl in CLASS_LEVELS]
+            if not valid_levels:
+                flash("Please select at least one class level you teach.", "error")
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+            class_levels_value = ", ".join(valid_levels)
+        else:
+            role = "student"
+            subject_value = "GENERAL STUDIES"
+            student_class = normalize_level(request.form.get("student_class", ""))
+            if student_class not in CLASS_LEVELS:
+                flash("Please select a valid class level (Form One, Form Two, Form Three, Form Five, or Form Six).", "error")
+                return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+            class_levels_value = student_class
+
+        stored_plain = password if role == "student" else ""
+
+        conn = get_db()
+        try:
+            execute_sql(
+                conn,
+                """INSERT INTO users (full_name, email, password_hash, plain_password, role, school_campus, subject_or_class, class_levels)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (full_name, email, generate_password_hash(password), stored_plain, role, school_campus, subject_value, class_levels_value),
+            )
+            conn.commit()
+            flash("Account created successfully! Please log in.", "success")
+            return redirect(url_for("login"))
+        except DBIntegrityError:
+            conn.rollback()
+            flash("An account with this email already exists.", "error")
+        finally:
+            conn.close()
+    return render_template("auth.html", mode="register", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = strip_null_bytes(request.form.get("email", "")).strip().lower()
+        password = strip_null_bytes(request.form.get("password", ""))
+
+        conn = get_db()
+        try:
+            user = query_one(conn, "SELECT * FROM users WHERE email = ?", (email,))
+            if user and check_password_hash(user["password_hash"], password):
+                if user["role"] == "student" and not (user["plain_password"] if "plain_password" in user.keys() else ""):
+                    execute_sql(conn, "UPDATE users SET plain_password = ? WHERE id = ?", (password, user["id"]))
+                    conn.commit()
+        finally:
+            conn.close()
+
+        if user and check_password_hash(user["password_hash"], password):
+            session["user_id"] = user["id"]
+            session["full_name"] = user["full_name"]
+            session["role"] = user["role"]
+            session["school_campus"] = user["school_campus"]
+            session["subject_or_class"] = user["subject_or_class"]
+            session["class_levels"] = user["class_levels"] if "class_levels" in user.keys() and user["class_levels"] else ""
+            return redirect(url_for("index"))
+        flash("Invalid email or password.", "error")
+    return render_template("auth.html", mode="login", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    if request.method == "POST":
+        email = strip_null_bytes(request.form.get("email", "")).strip().lower()
+        new_password = strip_null_bytes(request.form.get("new_password", ""))
+        confirm_password = strip_null_bytes(request.form.get("confirm_password", ""))
+
+        if not email or not new_password:
+            flash("Please enter your email address and a new password.", "error")
+            return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+        if new_password != confirm_password:
+            flash("New password and confirmation do not match.", "error")
+            return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+        conn = get_db()
+        try:
+            user = query_one(conn, "SELECT id, role FROM users WHERE email = ?", (email,))
+            if not user:
+                flash("No account found with that email address.", "error")
+                return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+            stored_plain = new_password if user["role"] == "student" else ""
+            execute_sql(
+                conn,
+                "UPDATE users SET password_hash = ?, plain_password = ? WHERE id = ?",
+                (generate_password_hash(new_password), stored_plain, user["id"]),
+            )
+            conn.commit()
+            flash("Password reset successfully! You can now log in with your new password.", "success")
+            return redirect(url_for("login"))
+        finally:
+            conn.close()
+
+    return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+
+@app.route("/teacher/reset-student-password", methods=["POST"])
+@login_required(role="teacher")
+def teacher_reset_student_password():
+    student_id = request.form.get("student_id", "").strip()
+    new_password = strip_null_bytes(request.form.get("new_password", "")).strip()
+
+    if not student_id or not new_password:
+        flash("Please select a student and enter a new password.", "error")
+        return redirect(url_for("teacher_dashboard"))
+
+    conn = get_db()
+    try:
+        student = query_one(conn, "SELECT id, full_name, role FROM users WHERE id = ? AND role = 'student'", (int(student_id),))
+        if not student:
+            flash("Student account not found.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        execute_sql(
+            conn,
+            "UPDATE users SET password_hash = ?, plain_password = ? WHERE id = ?",
+            (generate_password_hash(new_password), new_password, student["id"]),
+        )
+        conn.commit()
+        flash(f"Password updated for student {student['full_name']}.", "success")
+    finally:
+        conn.close()
+
+    return redirect(url_for("teacher_dashboard"))
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/teacher", methods=["GET", "POST"])
+@login_required(role="teacher")
+def teacher_dashboard():
+    conn = get_db()
+    try:
+        teacher_user = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        raw_levels = ""
+        raw_subjects = session.get("subject_or_class") or ""
+        if teacher_user:
+            raw_levels = (teacher_user["class_levels"] if "class_levels" in teacher_user.keys() and teacher_user["class_levels"] else "") or ""
+            if teacher_user["subject_or_class"]:
+                raw_subjects = teacher_user["subject_or_class"]
+
+        teacher_levels = parse_teacher_levels(raw_levels)
+        available_levels = teacher_levels if teacher_levels else CLASS_LEVELS
+
+        teacher_subjects = parse_teacher_subjects(raw_subjects)
+        if not teacher_subjects:
+            teacher_subjects = ["COMPUTER SCIENCE"]
+
+        if request.method == "POST":
+            try:
+                title = strip_null_bytes(request.form.get("title", "")).strip().upper()
+                subject = normalize_subject(request.form.get("subject", ""))
+                level = normalize_level(request.form.get("level", ""))
+                if not level:
+                    level = available_levels[0]
+                if level not in CLASS_LEVELS:
+                    raise ValueError("Please select a valid class level for the exam.")
+
+                if subject not in teacher_subjects:
+                    raise ValueError("You can only create exams for subject(s) selected during your registration.")
+
+                duration_minutes = int(request.form.get("duration_minutes", "60"))
+                num_questions = int(request.form.get("num_questions", "10"))
+                distribution_mode = request.form.get("distribution_mode", "same").strip().lower()
+                if distribution_mode not in ("same", "different"):
+                    distribution_mode = "same"
+
+                exam_prompt = strip_null_bytes(request.form.get("exam_prompt", "")).strip()
+                typed_notes = strip_null_bytes(request.form.get("source_notes", "")).strip()
+                uploaded_file = request.files.get("notes_file")
+
+                if not title:
+                    raise ValueError("Please enter an exam title.")
+                if duration_minutes <= 0:
+                    raise ValueError("Duration must be greater than 0 minutes.")
+                if not (1 <= num_questions <= 50):
+                    raise ValueError("Number of questions must be between 1 and 50.")
+
+                extracted_notes = extract_text_from_upload(uploaded_file)
+                combined_notes = "\n\n".join(
+                    part for part in [extracted_notes, typed_notes] if part
+                ).strip()
+
+                if not combined_notes and not exam_prompt:
+                    raise ValueError("Please write a prompt in the exam prompt box, upload a file, or enter notes.")
+
+                shared_json = None
+                if distribution_mode == "same":
+                    questions = generate_questions_with_ai(
+                        combined_notes,
+                        subject,
+                        level,
+                        num_questions,
+                        exam_prompt=exam_prompt,
+                    )
+                    shared_json = strip_null_bytes(json.dumps(questions))
+
+                execute_sql(
+                    conn,
+                    """INSERT INTO exams
+                       (teacher_id, title, subject, level, duration_minutes, num_questions,
+                        distribution_mode, exam_prompt, source_notes, shared_questions_json, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        session["user_id"],
+                        title,
+                        subject,
+                        level,
+                        duration_minutes,
+                        num_questions,
+                        distribution_mode,
+                        exam_prompt,
+                        combined_notes,
+                        shared_json,
+                        datetime.now().strftime("%d %B, %Y %H:%M"),
+                    ),
+                )
+                conn.commit()
+                flash(f"Exam '{title}' ({subject}) published for {level} students only!", "success")
+            except Exception as exc:
+                conn.rollback()
+                flash(f"Error creating exam: {strip_null_bytes(str(exc))}", "error")
+
+        exams = query_all(
+            conn, "SELECT * FROM exams WHERE teacher_id = ? ORDER BY id DESC", (session["user_id"],)
+        )
+        raw_results = query_all(
+            conn,
+            """SELECT s.*, u.full_name AS student_name, u.school_campus, u.class_levels AS student_class,
+                      e.title AS exam_title, e.subject, e.level AS exam_level
+               FROM submissions s
+               JOIN users u ON s.student_id = u.id
+               JOIN exams e ON s.exam_id = e.id
+               WHERE e.teacher_id = ?
+               ORDER BY s.submitted_at DESC""",
+            (session["user_id"],),
+        )
+        results = []
+        for r in raw_results:
+            item = dict(r)
+            item["percentage"] = calc_percentage(r["score"], r["total_marks"])
+            results.append(item)
+
+        students = query_all(
+            conn,
+            """SELECT id, full_name, email, plain_password, school_campus, class_levels
+               FROM users
+               WHERE role = 'student'
+               ORDER BY full_name ASC""",
+        )
+
+        all_submissions = query_all(
+            conn,
+            "SELECT exam_id, student_id FROM submissions",
+        )
+        submitted_by_exam = {}
+        for sub in all_submissions:
+            submitted_by_exam.setdefault(sub["exam_id"], set()).add(sub["student_id"])
+
+        exam_summaries = []
+        non_attempted_rows = []
+        for ex in exams:
+            ex_level_norm = normalize_level(ex["level"])
+            eligible_students = [
+                st for st in students
+                if normalize_level(st["class_levels"] or "") == ex_level_norm
+            ]
+            attempted_ids = submitted_by_exam.get(ex["id"], set())
+            attempted_students = [st for st in eligible_students if st["id"] in attempted_ids]
+            not_attempted_students = [st for st in eligible_students if st["id"] not in attempted_ids]
+
+            exam_summaries.append({
+                "exam_id": ex["id"],
+                "title": ex["title"],
+                "subject": ex["subject"],
+                "level": ex["level"],
+                "eligible_count": len(eligible_students),
+                "attempted_count": len(attempted_students),
+                "not_attempted_count": len(not_attempted_students),
+                "not_attempted_names": [st["full_name"] for st in not_attempted_students],
+            })
+
+            for st in not_attempted_students:
+                non_attempted_rows.append({
+                    "exam_id": ex["id"],
+                    "exam_title": ex["title"],
+                    "subject": ex["subject"],
+                    "level": ex["level"],
+                    "student_name": st["full_name"],
+                    "student_email": st["email"],
+                    "student_class": st["class_levels"],
+                })
+    finally:
+        conn.close()
+
+    return render_template(
+        "teacher_dashboard.html",
+        exams=exams,
+        results=results,
+        students=students,
+        exam_summaries=exam_summaries,
+        non_attempted_rows=non_attempted_rows,
+        class_levels=available_levels,
+        all_class_levels=CLASS_LEVELS,
+        subjects=teacher_subjects,
+    )
+
+
+@app.route("/student")
+@login_required(role="student")
+def student_dashboard():
+    conn = get_db()
+    try:
+        student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = ""
+        if student:
+            student_class_raw = (student["class_levels"] if "class_levels" in student.keys() and student["class_levels"] else "") or ""
+        if not student_class_raw:
+            student_class_raw = session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
+
+        all_exams = query_all(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name,
+                      s.score AS my_score, s.total_marks AS my_total, s.submitted_at
+               FROM exams e
+               JOIN users u ON e.teacher_id = u.id
+               LEFT JOIN submissions s ON s.exam_id = e.id AND s.student_id = ?
+               ORDER BY e.id DESC""",
+            (session["user_id"],),
+        )
+        level_exams = []
+        for e in all_exams:
+            if student_class_norm and normalize_level(e["level"]) == student_class_norm:
+                row = dict(e)
+                if e["my_score"] is not None:
+                    row["my_percentage"] = calc_percentage(e["my_score"], e["my_total"])
+                else:
+                    row["my_percentage"] = None
+                level_exams.append(row)
+
+        unattempted_exams = [e for e in level_exams if e["my_score"] is None]
+        attempted_exams = [e for e in level_exams if e["my_score"] is not None]
+
+        unattempted_subjects = []
+        for e in unattempted_exams:
+            subj = normalize_subject(e["subject"])
+            if subj and subj not in unattempted_subjects:
+                unattempted_subjects.append(subj)
+    finally:
+        conn.close()
+
+    return render_template(
+        "student_dashboard.html",
+        exams=level_exams,
+        unattempted_exams=unattempted_exams,
+        attempted_exams=attempted_exams,
+        unattempted_subjects=unattempted_subjects,
+        student_class=student_class_norm,
+    )
+
+
+@app.route("/exam/<int:exam_id>", methods=["GET", "POST"])
+@login_required(role="student")
+def take_exam(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            """SELECT e.*, u.full_name AS teacher_name
+               FROM exams e JOIN users u ON e.teacher_id = u.id
+               WHERE e.id = ?""",
+            (exam_id,),
+        )
+
+        if not exam:
+            flash("Exam paper not found.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        student = query_one(conn, "SELECT class_levels FROM users WHERE id = ?", (session["user_id"],))
+        student_class_raw = (student["class_levels"] if student and "class_levels" in student.keys() else "") or session.get("class_levels", "")
+        student_class_norm = normalize_level(student_class_raw)
+        if normalize_level(exam["level"]) != student_class_norm:
+            flash(f"This exam is restricted to {exam['level']} students only.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        existing_sub = query_one(
+            conn,
+            "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        saved_prompt = exam["exam_prompt"] if "exam_prompt" in exam.keys() and exam["exam_prompt"] else ""
+
+        if exam["distribution_mode"] == "same":
+            raw_questions = json.loads(strip_null_bytes(exam["shared_questions_json"]))
+        else:
+            variant = query_one(
+                conn,
+                "SELECT questions_json FROM student_exam_variants WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if variant:
+                raw_questions = json.loads(strip_null_bytes(variant["questions_json"]))
+            else:
+                seed_instruction = (
+                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
+                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
+                    f"is distinct from other students' papers while testing the exact same syllabus concepts."
+                )
+                raw_questions = generate_questions_with_ai(
+                    exam["source_notes"],
+                    exam["subject"],
+                    exam["level"],
+                    exam["num_questions"],
+                    exam_prompt=saved_prompt,
+                    variant_seed=seed_instruction,
+                )
+                execute_sql(
+                    conn,
+                    "INSERT INTO student_exam_variants (exam_id, student_id, questions_json) VALUES (?, ?, ?)",
+                    (exam_id, session["user_id"], strip_null_bytes(json.dumps(raw_questions))),
+                )
+                conn.commit()
+
+        questions = []
+        for q in raw_questions:
+            item = dict(q)
+            item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+            questions.append(item)
+
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        duration_seconds = int(exam["duration_minutes"]) * 60
+
+        exam_sess = query_one(
+            conn,
+            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        if not existing_sub and not exam_sess:
+            execute_sql(
+                conn,
+                "INSERT INTO exam_sessions (exam_id, student_id, started_at_ts) VALUES (?, ?, ?)",
+                (exam_id, session["user_id"], now_ts),
+            )
+            conn.commit()
+            started_at_ts = now_ts
+        elif exam_sess:
+            started_at_ts = int(exam_sess["started_at_ts"])
+        else:
+            started_at_ts = now_ts
+
+        remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
+
+        if request.method == "POST" and not existing_sub:
+            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
+            score = 0
+            student_answers = {}
+            for idx, q in enumerate(questions):
+                chosen = request.form.get(f"q_{idx}", "")
+                student_answers[str(idx)] = chosen
+                if chosen == q["correct_option"]:
+                    score += 1
+
+            total_marks = len(questions)
+            pct = calc_percentage(score, total_marks)
+            execute_sql(
+                conn,
+                """INSERT INTO submissions (exam_id, student_id, score, total_marks, answers_json, submitted_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    exam_id,
+                    session["user_id"],
+                    score,
+                    total_marks,
+                    strip_null_bytes(json.dumps(student_answers)),
+                    datetime.now().strftime("%d %B, %Y %H:%M"),
+                ),
+            )
+            execute_sql(
+                conn,
+                "DELETE FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            conn.commit()
+
+            existing_sub = query_one(
+                conn,
+                "SELECT * FROM submissions WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            if auto_submitted:
+                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks} ({pct}%).", "success")
+            else:
+                flash(f"Exam submitted! You scored {score} out of {total_marks} ({pct}%). Marks sent to your teacher.", "success")
+    finally:
+        conn.close()
+
+    return render_template(
+        "take_exam.html",
+        exam=exam,
+        questions=questions,
+        submission=existing_sub,
+        remaining_seconds=remaining_seconds,
+        today_date=datetime.now().strftime("%dth %B, %Y"),
+    )
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
