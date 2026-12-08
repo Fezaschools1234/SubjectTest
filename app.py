@@ -782,6 +782,72 @@ def teacher_dashboard():
     )
 
 
+@app.route("/teacher/exam/<int:exam_id>/preview")
+@login_required(role="teacher")
+def preview_exam(exam_id):
+    conn = get_db()
+    try:
+        exam = query_one(
+            conn,
+            "SELECT * FROM exams WHERE id = ? AND teacher_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        if not exam:
+            flash("Exam not found or you do not have permission to view it.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        questions = []
+        if exam["shared_questions_json"]:
+            raw_questions = json.loads(strip_null_bytes(exam["shared_questions_json"]))
+            for q in raw_questions:
+                item = dict(q)
+                item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+                questions.append(item)
+        else:
+            variants = query_all(
+                conn,
+                """SELECT v.questions_json, u.full_name AS student_name
+                   FROM student_exam_variants v
+                   JOIN users u ON v.student_id = u.id
+                   WHERE v.exam_id = ?
+                   ORDER BY u.full_name ASC""",
+                (exam_id,),
+            )
+            if variants:
+                raw_questions = json.loads(strip_null_bytes(variants[0]["questions_json"]))
+                for q in raw_questions:
+                    item = dict(q)
+                    item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+                    questions.append(item)
+            elif strip_null_bytes(exam["source_notes"]) or strip_null_bytes(exam["exam_prompt"] or ""):
+                generated = generate_questions_with_ai(
+                    exam["source_notes"],
+                    exam["subject"],
+                    exam["level"],
+                    exam["num_questions"],
+                    exam_prompt=exam["exam_prompt"] if "exam_prompt" in exam.keys() else "",
+                )
+                shared_json = strip_null_bytes(json.dumps(generated))
+                execute_sql(
+                    conn,
+                    "UPDATE exams SET shared_questions_json = ? WHERE id = ?",
+                    (shared_json, exam_id),
+                )
+                conn.commit()
+                for q in generated:
+                    item = dict(q)
+                    item["diagram_svg"] = sanitize_svg(item.get("diagram_svg"))
+                    questions.append(item)
+    finally:
+        conn.close()
+
+    return render_template(
+        "preview_exam.html",
+        exam=exam,
+        questions=questions,
+    )
+
+
 @app.route("/student")
 @login_required(role="student")
 def student_dashboard():
