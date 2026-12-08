@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+    <h2 style="margin: 0;">{{ exam.title }} — Exam Preview</h2>
+    <a class="btn" href="{{ url_for('teacher_dashboard') }}" style="text-decoration: none;">Back to Teacher Dashboard</a>
+  </div>
+
+  <p style="margin-top: 10px;">
+    <strong>Subject:</strong> {{ exam.subject }} |
+    <strong>Class Level:</strong> {{ exam.level }} |
+    <strong>Duration:</strong> {{ exam.duration_minutes }} mins |
+    <strong>Questions:</strong> {{ questions | length }} |
+    <strong>Mode:</strong> {{ exam.distribution_mode }} |
+    <strong>Created:</strong> {{ exam.created_at }}
+  </p>
+
+  {% if exam.exam_prompt %}
+    <p><strong>Custom Prompt:</strong> {{ exam.exam_prompt }}</p>
+  {% endif %}
+</div>
+
+{% if questions %}
+  {% for q in questions %}
+    <div class="card">
+      <p><strong>Question {{ loop.index }}:</strong> {{ q.question_text }}</p>
+
+      {% if q.diagram_svg %}
+        <div style="margin: 12px 0; padding: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; overflow-x: auto;">
+          {{ q.diagram_svg | safe }}
+        </div>
+      {% endif %}
+
+      <ul style="list-style: none; padding-left: 0; margin: 10px 0;">
+        <li style="margin: 6px 0;"><strong>A.</strong> {{ q.option_a }}</li>
+        <li style="margin: 6px 0;"><strong>B.</strong> {{ q.option_b }}</li>
+        <li style="margin: 6px 0;"><strong>C.</strong> {{ q.option_c }}</li>
+        <li style="margin: 6px 0;"><strong>D.</strong> {{ q.option_d }}</li>
+      </ul>
+
+      <p style="margin-top: 10px; color: #15803d;">
+        <strong>Correct Answer:</strong> {{ q.correct_option }}
+      </p>
+    </div>
+  {% endfor %}
+{% else %}
+  <div class="card">
+    <p>No questions found for this exam yet.</p>
+  </div>
+{% endif %}
+
+<script>
+  window.MathJax = {
+    tex: {
+      inlineMath: [['$', '$'], ['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']]
+    }
+  };
+</script>
+<script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+{% endblock %}
