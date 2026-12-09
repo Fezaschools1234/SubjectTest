@@ -21,6 +21,7 @@ from flask import (
     flash,
     jsonify,
     send_file,
+    send_from_directory,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from pydantic import BaseModel, Field
@@ -2047,6 +2048,9 @@ def take_exam(exam_id):
         today_date=datetime.now().strftime("%dth %B, %Y"),
     )
 
+@app.route("/site-icon")
+def site_icon():
+    return send_from_directory("templates", "IMAGE.icon")
 
 if __name__ == "__main__":
     init_db()
