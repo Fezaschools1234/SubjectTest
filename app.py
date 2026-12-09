@@ -2050,7 +2050,7 @@ def take_exam(exam_id):
 
 @app.route("/site-icon")
 def site_icon():
-    return send_from_directory("templates", "IMAGE.icon")
+    return send_from_directory("templates", "IMAGE.ico", mimetype="image/x-icon")
 
 if __name__ == "__main__":
     init_db()
