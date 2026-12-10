@@ -26,6 +26,8 @@
           <th>Subject</th>
           <th>Exam Title</th>
           <th>Class Level</th>
+          <th>Exam Window</th>
+          <th>Status</th>
           <th>Duration</th>
           <th>Questions</th>
           <th>Teacher</th>
@@ -38,11 +40,38 @@
             <td><strong>{{ e.subject }}</strong></td>
             <td>{{ e.title }}</td>
             <td>{{ e.level }}</td>
+            <td>{{ e.start_date }} to {{ e.end_date }}</td>
+            <td>
+              {% if e.status_label == "Out of Date" %}
+                <span style="color: #b91c1c; font-weight: 700;">Out of Date</span>
+              {% elif e.status_label == "Activated by Teacher" %}
+                <span style="color: #15803d; font-weight: 700;">Activated by Teacher</span>
+              {% else %}
+                <span style="color: #0369a1; font-weight: 700;">Available</span>
+              {% endif %}
+            </td>
             <td>{{ e.duration_minutes }} mins</td>
             <td>{{ e.num_questions }}</td>
             <td>{{ e.teacher_name }}</td>
             <td>
-              <a class="btn" href="{{ url_for('take_exam', exam_id=e.id) }}">Start Exam</a>
+              {% if e.can_start %}
+                <a class="btn" href="{{ url_for('take_exam', exam_id=e.id) }}">Start Exam</a>
+              {% else %}
+                <button type="button" class="btn" disabled style="background: #94a3b8; cursor: not-allowed; opacity: 0.75;">
+                  Start Exam (Out of Date)
+                </button>
+                {% if e.requested_activation %}
+                  <div style="margin-top: 6px; font-size: 0.8rem; color: #b45309; font-weight: 700;">
+                    Activation Requested
+                  </div>
+                {% else %}
+                  <form method="POST" action="{{ url_for('student_request_exam_activation', exam_id=e.id) }}" style="margin-top: 6px;">
+                    <button type="submit" class="btn" style="padding: 5px 10px; font-size: 0.8rem; background: #0369a1;">
+                      Request Activation
+                    </button>
+                  </form>
+                {% endif %}
+              {% endif %}
             </td>
           </tr>
         {% endfor %}
