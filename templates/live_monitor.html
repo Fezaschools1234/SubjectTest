@@ -18,7 +18,7 @@
 </div>
 
 <div class="card">
-  <h3>Student Answer Progress &amp; Code Typing</h3>
+  <h3>Student Answer Progress, Violations &amp; Code Typing</h3>
   <div id="live-students-container">
     <p>Loading live student activity...</p>
   </div>
@@ -77,6 +77,15 @@
       }
 
       const html = students.map((st) => {
+        const violations = Number(st.violations_count || 0);
+        const violationBadge = violations > 0
+          ? `<span style="background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; padding:2px 8px; border-radius:999px; font-size:0.8rem; font-weight:700; margin-left:6px;">Violations: ${violations}/3</span>`
+          : `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:2px 8px; border-radius:999px; font-size:0.8rem; font-weight:700; margin-left:6px;">Violations: 0/3</span>`;
+
+        const violationLogHtml = st.violation_log
+          ? `<div style="margin-top:8px; padding:8px; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; color:#991b1b; font-size:0.82rem; white-space:pre-line;"><strong>Violation Log:</strong>\n${escapeHtml(st.violation_log)}</div>`
+          : "";
+
         const codeBlock = st.code_content
           ? `<details open style="margin-top:8px;"><summary style="cursor:pointer; font-weight:700; color:#0f294a;">Code Lab Typing (${escapeHtml(st.code_language.toUpperCase())} — ${escapeHtml(st.code_updated_at)})</summary><pre style="margin-top:6px; background:#0f172a; color:#f8fafc; padding:10px; border-radius:6px; overflow-x:auto;">${escapeHtml(st.code_content)}</pre></details>`
           : `<div style="margin-top:6px; font-size:0.85rem; color:#64748b;">No code typed in Code Lab yet.</div>`;
@@ -87,6 +96,7 @@
               <div>
                 <strong>${escapeHtml(st.full_name)}</strong> (${escapeHtml(st.class_level)}) —
                 <strong>Status:</strong> <span style="font-weight:700;">${escapeHtml(st.status)}</span>
+                ${violationBadge}
               </div>
               <div>
                 <strong>Answered:</strong> ${st.answered_count} / ${st.total_questions} |
@@ -94,6 +104,7 @@
                 <strong>Updated:</strong> ${escapeHtml(st.updated_at)}
               </div>
             </div>
+            ${violationLogHtml}
             <div style="margin-top:8px;">
               ${renderAnswersDetail(st.answers || {}, st.total_questions || 0)}
             </div>
