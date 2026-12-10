@@ -12,6 +12,7 @@
   <p style="margin-top: 10px;">
     <strong>Subject:</strong> {{ exam.subject }} |
     <strong>Class Level:</strong> {{ exam.level }} |
+    <strong>Window:</strong> {{ exam.start_date or "—" }} to {{ exam.end_date or "—" }} |
     <strong>Duration:</strong> {{ exam.duration_minutes }} mins |
     <strong>Questions:</strong> {{ questions | length }} |
     <strong>Mode:</strong> {{ exam.distribution_mode }} |
