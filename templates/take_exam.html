@@ -1,190 +1,470 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card">
-  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-    <h2 style="margin: 0;">{{ exam.title }}</h2>
-    <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
-  </div>
-  <p style="margin-top: 8px;">
-    <strong>Subject:</strong> {{ exam.subject }} |
-    <strong>Class Level:</strong> {{ exam.level }} |
-    <strong>Teacher:</strong> {{ exam.teacher_name }} |
-    <strong>Duration:</strong> {{ exam.duration_minutes }} mins |
-    <strong>Date:</strong> {{ today_date }}
-    {% if not submission %}
-      | <span id="exam-sync-status" style="color: #0369a1; font-weight: 700;">Auto-saving typing every 4s</span>
-    {% endif %}
-  </p>
+{% if not submission %}
+<style>
+  .anticheat-zone,
+  .anticheat-zone *:not(textarea):not(input):not(select):not(button) {
+    -webkit-user-select: none !important;
+    -moz-user-select: none !important;
+    -ms-user-select: none !important;
+    user-select: none !important;
+    -webkit-user-drag: none !important;
+  }
 
-  {% if not submission %}
-    <div id="timer-box" style="padding: 10px 14px; border-radius: 8px; background: #fef3c7; border: 1px solid #f59e0b; margin-bottom: 14px; font-weight: 700; color: #92400e;">
-      Time Remaining: <span id="countdown-display">--:--</span>
-    </div>
-  {% endif %}
+  @media print {
+    body * {
+      display: none !important;
+    }
+    body::after {
+      content: "Printing or saving exam questions is strictly prohibited.";
+      display: block;
+      padding: 40px;
+      font-size: 20px;
+      font-family: Arial, sans-serif;
+    }
+  }
+
+  .proctor-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.96);
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .proctor-box {
+    max-width: 500px;
+    width: 100%;
+    background: #1e293b;
+    color: #f8fafc;
+    border: 1px solid #334155;
+    border-radius: 12px;
+    padding: 28px;
+    text-align: center;
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
+  }
+
+  .proctor-warning-pill {
+    position: fixed;
+    top: 12px;
+    right: 16px;
+    z-index: 9500;
+    background: #991b1b;
+    color: #ffffff;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  }
+</style>
+
+<div id="proctorWarningPill" class="proctor-warning-pill" style="display: none;">
+  Violations: <span id="proctorWarningCount">0</span> / 3
 </div>
 
-{% if submission %}
-  <div class="card">
-    <h3>Exam Completed</h3>
-    <p><strong>Score:</strong> {{ submission.score }} / {{ submission.total_marks }}</p>
-    <p><strong>Submitted At:</strong> {{ submission.submitted_at }}</p>
-    <a class="btn" href="{{ url_for('student_dashboard') }}">Back to Student Dashboard</a>
+<div id="fullscreenLockModal" class="proctor-backdrop">
+  <div class="proctor-box">
+    <h3 style="margin-top: 0;">Full-Screen Exam Lock</h3>
+    <p style="color: #cbd5e1; line-height: 1.55;">
+      This exam requires <strong>full-screen mode</strong>.<br>
+      Copying, pasting, right-clicking, opening multiple tabs/windows, or leaving the exam tab is logged.
+      <strong>3 violations</strong> will automatically submit your exam.
+    </p>
+    <button type="button" id="startFullscreenExamBtn" class="btn">
+      Enter Full-Screen &amp; Start Exam
+    </button>
   </div>
-{% else %}
-  <form id="exam-form" method="POST">
-    <input type="hidden" id="auto-submitted-input" name="auto_submitted" value="0" />
+</div>
 
-    {% for q in questions %}
-      <div class="card">
-        <p><strong>Question {{ loop.index }}:</strong> {{ q.question_text }}</p>
+<div id="proctorAlertModal" class="proctor-backdrop" style="display: none;">
+  <div class="proctor-box">
+    <h3 id="proctorAlertTitle" style="margin-top: 0; color: #f87171;">Security Alert</h3>
+    <p id="proctorAlertText" style="color: #cbd5e1; line-height: 1.55;"></p>
+    <button type="button" id="proctorResumeBtn" class="btn">
+      Return to Full-Screen Exam
+    </button>
+  </div>
+</div>
+{% endif %}
 
-        {% if q.diagram_svg %}
-          <div style="margin: 12px 0; padding: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; overflow-x: auto;">
-            {{ q.diagram_svg | safe }}
-          </div>
-        {% endif %}
-
-        {% if q.question_type == "code" %}
-          <p style="margin: 6px 0; font-size: 0.9rem; color: #334155;">
-            <strong>Write {{ (q.code_language or "python") | upper }} Code Below:</strong>
-          </p>
-          <textarea
-            name="q_code_{{ loop.index0 }}"
-            data-q-index="{{ loop.index0 }}"
-            class="live-code-answer"
-            rows="10"
-            style="font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 0.95rem;"
-            placeholder="Write your code here..."
-          >{{ q.starter_code or "" }}</textarea>
-        {% else %}
-          <label style="display: block; margin: 8px 0; cursor: pointer;">
-            <input type="radio" name="q_{{ loop.index0 }}" value="A" />
-            <strong>A.</strong> {{ q.option_a }}
-          </label>
-
-          <label style="display: block; margin: 8px 0; cursor: pointer;">
-            <input type="radio" name="q_{{ loop.index0 }}" value="B" />
-            <strong>B.</strong> {{ q.option_b }}
-          </label>
-
-          <label style="display: block; margin: 8px 0; cursor: pointer;">
-            <input type="radio" name="q_{{ loop.index0 }}" value="C" />
-            <strong>C.</strong> {{ q.option_c }}
-          </label>
-
-          <label style="display: block; margin: 8px 0; cursor: pointer;">
-            <input type="radio" name="q_{{ loop.index0 }}" value="D" />
-            <strong>D.</strong> {{ q.option_d }}
-          </label>
-        {% endif %}
-      </div>
-    {% endfor %}
-
-    <div class="card">
-      <button type="submit" class="btn">Submit Exam</button>
+<div class="anticheat-zone">
+  <div class="card">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+      <h2 style="margin: 0;">{{ exam.title }}</h2>
+      <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
     </div>
-  </form>
+    <p style="margin-top: 8px;">
+      <strong>Subject:</strong> {{ exam.subject }} |
+      <strong>Class Level:</strong> {{ exam.level }} |
+      <strong>Teacher:</strong> {{ exam.teacher_name }} |
+      <strong>Duration:</strong> {{ exam.duration_minutes }} mins |
+      <strong>Date:</strong> {{ today_date }}
+      {% if not submission %}
+        | <span id="exam-sync-status" style="color: #0369a1; font-weight: 700;">Auto-saving typing every 4s</span>
+      {% endif %}
+    </p>
 
-  <script>
-    (function () {
-      let remaining = {{ remaining_seconds | int }};
-      const display = document.getElementById("countdown-display");
-      const form = document.getElementById("exam-form");
-      const autoInput = document.getElementById("auto-submitted-input");
-      const syncStatus = document.getElementById("exam-sync-status");
-      const syncUrl = "{{ url_for('live_answer_sync', exam_id=exam.id) }}";
-      let submitted = false;
-      let lastAnswersSnapshot = "";
+    {% if not submission %}
+      <div id="timer-box" style="padding: 10px 14px; border-radius: 8px; background: #fef3c7; border: 1px solid #f59e0b; margin-bottom: 14px; font-weight: 700; color: #92400e;">
+        Time Remaining: <span id="countdown-display">--:--</span>
+      </div>
+    {% endif %}
+  </div>
 
-      function formatTime(sec) {
-        const safeSec = Math.max(0, sec);
-        const mins = Math.floor(safeSec / 60);
-        const secs = safeSec % 60;
-        return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
-      }
+  {% if submission %}
+    <div class="card">
+      <h3>Exam Completed</h3>
+      <p><strong>Score:</strong> {{ submission.score }} / {{ submission.total_marks }}</p>
+      <p><strong>Submitted At:</strong> {{ submission.submitted_at }}</p>
+      <a class="btn" href="{{ url_for('student_dashboard') }}">Back to Student Dashboard</a>
+    </div>
+  {% else %}
+    <form id="exam-form" method="POST">
+      <input type="hidden" id="auto-submitted-input" name="auto_submitted" value="0" />
 
-      function collectAnswers() {
-        const answers = {};
-        if (!form) return answers;
+      {% for q in questions %}
+        <div class="card">
+          <p><strong>Question {{ loop.index }}:</strong> {{ q.question_text }}</p>
 
-        form.querySelectorAll("input[type='radio']:checked").forEach((radio) => {
-          const idx = radio.name.replace("q_", "");
-          answers[idx] = radio.value;
-        });
+          {% if q.diagram_svg %}
+            <div style="margin: 12px 0; padding: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; overflow-x: auto;">
+              {{ q.diagram_svg | safe }}
+            </div>
+          {% endif %}
 
-        form.querySelectorAll("textarea.live-code-answer").forEach((ta) => {
-          const idx = ta.getAttribute("data-q-index");
-          if (idx !== null) {
-            answers[idx] = ta.value;
-          }
-        });
+          {% if q.question_type == "code" %}
+            <p style="margin: 6px 0; font-size: 0.9rem; color: #334155;">
+              <strong>Write {{ (q.code_language or "python") | upper }} Code Below:</strong>
+            </p>
+            <textarea
+              name="q_code_{{ loop.index0 }}"
+              data-q-index="{{ loop.index0 }}"
+              class="live-code-answer"
+              rows="10"
+              style="font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 0.95rem;"
+              placeholder="Write your code here..."
+            >{{ q.starter_code or "" }}</textarea>
+          {% else %}
+            <label style="display: block; margin: 8px 0; cursor: pointer;">
+              <input type="radio" name="q_{{ loop.index0 }}" value="A" />
+              <strong>A.</strong> {{ q.option_a }}
+            </label>
 
-        return answers;
-      }
+            <label style="display: block; margin: 8px 0; cursor: pointer;">
+              <input type="radio" name="q_{{ loop.index0 }}" value="B" />
+              <strong>B.</strong> {{ q.option_b }}
+            </label>
 
-      async function pushLiveAnswers(force) {
-        if (submitted) return;
-        const answers = collectAnswers();
-        const serialized = JSON.stringify(answers);
-        if (!force && serialized === lastAnswersSnapshot) return;
+            <label style="display: block; margin: 8px 0; cursor: pointer;">
+              <input type="radio" name="q_{{ loop.index0 }}" value="C" />
+              <strong>C.</strong> {{ q.option_c }}
+            </label>
 
-        try {
-          const res = await fetch(syncUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ answers: answers })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            lastAnswersSnapshot = serialized;
-            if (syncStatus) {
-              syncStatus.textContent = "Auto-saved typing every 4s • Synced: " + (data.updated_at || new Date().toLocaleTimeString());
-            }
-          }
-        } catch (err) {}
-      }
+            <label style="display: block; margin: 8px 0; cursor: pointer;">
+              <input type="radio" name="q_{{ loop.index0 }}" value="D" />
+              <strong>D.</strong> {{ q.option_d }}
+            </label>
+          {% endif %}
+        </div>
+      {% endfor %}
 
-      if (form) {
-        form.querySelectorAll("input[type='radio']").forEach((radio) => {
-          radio.addEventListener("change", () => pushLiveAnswers(true));
-        });
-      }
+      <div class="card">
+        <button type="submit" class="btn">Submit Exam</button>
+      </div>
+    </form>
 
-      setInterval(() => pushLiveAnswers(false), 4000);
+    <script>
+      (function () {
+        let remaining = {{ remaining_seconds | int }};
+        const display = document.getElementById("countdown-display");
+        const form = document.getElementById("exam-form");
+        const autoInput = document.getElementById("auto-submitted-input");
+        const syncStatus = document.getElementById("exam-sync-status");
+        const syncUrl = "{{ url_for('live_answer_sync', exam_id=exam.id) }}";
+        const violationUrl = "{{ url_for('log_exam_violation', exam_id=exam.id) }}";
+        const lockModal = document.getElementById("fullscreenLockModal");
+        const startBtn = document.getElementById("startFullscreenExamBtn");
+        const alertModal = document.getElementById("proctorAlertModal");
+        const alertTitle = document.getElementById("proctorAlertTitle");
+        const alertText = document.getElementById("proctorAlertText");
+        const resumeBtn = document.getElementById("proctorResumeBtn");
+        const warningPill = document.getElementById("proctorWarningPill");
+        const warningCount = document.getElementById("proctorWarningCount");
 
-      function submitNow(isAuto) {
-        if (submitted) return;
-        submitted = true;
-        if (isAuto && autoInput) {
-          autoInput.value = "1";
-        }
+        let submitted = false;
+        let examStarted = false;
+        let duplicateWindow = false;
+        let lastViolationTs = 0;
+        let lastAnswersSnapshot = "";
+
         if (form) {
-          form.submit();
+          form.addEventListener("submit", function () {
+            submitted = true;
+          });
         }
-      }
 
-      if (display) {
-        display.textContent = formatTime(remaining);
-      }
+        function formatTime(sec) {
+          const safeSec = Math.max(0, sec);
+          const mins = Math.floor(safeSec / 60);
+          const secs = safeSec % 60;
+          return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+        }
 
-      if (remaining <= 0) {
-        submitNow(true);
-        return;
-      }
+        function collectAnswers() {
+          const answers = {};
+          if (!form) return answers;
 
-      const interval = setInterval(function () {
-        remaining -= 1;
+          form.querySelectorAll("input[type='radio']:checked").forEach((radio) => {
+            const idx = radio.name.replace("q_", "");
+            answers[idx] = radio.value;
+          });
+
+          form.querySelectorAll("textarea.live-code-answer").forEach((ta) => {
+            const idx = ta.getAttribute("data-q-index");
+            if (idx !== null) {
+              answers[idx] = ta.value;
+            }
+          });
+
+          return answers;
+        }
+
+        async function pushLiveAnswers(force) {
+          if (submitted) return;
+          const answers = collectAnswers();
+          const serialized = JSON.stringify(answers);
+          if (!force && serialized === lastAnswersSnapshot) return;
+
+          try {
+            const res = await fetch(syncUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ answers: answers })
+            });
+            if (res.ok) {
+              const data = await res.json();
+              lastAnswersSnapshot = serialized;
+              if (syncStatus) {
+                syncStatus.textContent = "Auto-saved typing every 4s • Synced: " + (data.updated_at || new Date().toLocaleTimeString());
+              }
+            }
+          } catch (err) {}
+        }
+
+        if (form) {
+          form.querySelectorAll("input[type='radio']").forEach((radio) => {
+            radio.addEventListener("change", () => pushLiveAnswers(true));
+          });
+        }
+
+        setInterval(() => pushLiveAnswers(false), 4000);
+
+        function submitNow(isAuto) {
+          if (submitted) return;
+          submitted = true;
+          if (isAuto && autoInput) {
+            autoInput.value = "1";
+          }
+          if (form) {
+            form.submit();
+          }
+        }
+
         if (display) {
           display.textContent = formatTime(remaining);
         }
+
         if (remaining <= 0) {
-          clearInterval(interval);
           submitNow(true);
+          return;
         }
-      }, 1000);
-    })();
-  </script>
-{% endif %}
+
+        const interval = setInterval(function () {
+          remaining -= 1;
+          if (display) {
+            display.textContent = formatTime(remaining);
+          }
+          if (remaining <= 0) {
+            clearInterval(interval);
+            submitNow(true);
+          }
+        }, 1000);
+
+        // --- ANTI-CHEAT CONTROLS ---
+        function requestExamFullscreen() {
+          const rootEl = document.documentElement;
+          if (rootEl.requestFullscreen) {
+            rootEl.requestFullscreen().catch(function () {});
+          } else if (rootEl.webkitRequestFullscreen) {
+            rootEl.webkitRequestFullscreen();
+          }
+        }
+
+        function showProctorAlert(title, message, allowResume) {
+          if (!alertModal) return;
+          if (alertTitle) alertTitle.textContent = title;
+          if (alertText) alertText.textContent = message;
+          if (resumeBtn) resumeBtn.style.display = allowResume ? "inline-block" : "none";
+          alertModal.style.display = "flex";
+        }
+
+        function reportViolation(reason) {
+          if (submitted) return;
+          const now = Date.now();
+          if (now - lastViolationTs < 1800) return;
+          lastViolationTs = now;
+
+          fetch(violationUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: reason })
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+              const count = data.violations || 1;
+              const maxV = data.max_violations || 3;
+              if (warningPill && warningCount) {
+                warningPill.style.display = "block";
+                warningCount.textContent = count;
+              }
+              if (data.auto_submit) {
+                showProctorAlert(
+                  "Exam Auto-Submitted",
+                  "Maximum violations reached (" + count + "/" + maxV + "). Submitting your exam now.",
+                  false
+                );
+                setTimeout(function () {
+                  submitNow(true);
+                }, 1400);
+              } else if (!duplicateWindow) {
+                showProctorAlert(
+                  "Warning " + count + " of " + maxV,
+                  reason + ". Reaching " + maxV + " violations auto-submits your exam.",
+                  true
+                );
+              }
+            })
+            .catch(function () {});
+        }
+
+        // Single tab / window enforcement
+        const EXAM_ID = {{ exam.id }};
+        const tabId = "tab_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+        const lockKey = "exam_window_lock_" + EXAM_ID;
+
+        function blockDuplicateTab() {
+          if (duplicateWindow) return;
+          duplicateWindow = true;
+          if (lockModal) lockModal.style.display = "none";
+          showProctorAlert(
+            "Multiple Windows / Tabs Not Allowed",
+            "This exam is already open in another tab or window. Close this duplicate window and return to your active exam.",
+            false
+          );
+          reportViolation("Opened exam in multiple windows/tabs");
+        }
+
+        if ("BroadcastChannel" in window) {
+          const bc = new BroadcastChannel("exam_single_tab_" + EXAM_ID);
+          bc.postMessage({ type: "PING", sender: tabId });
+          bc.onmessage = function (ev) {
+            const msg = ev.data;
+            if (!msg || msg.sender === tabId) return;
+            if (msg.type === "PING" && !duplicateWindow) {
+              bc.postMessage({ type: "PONG", sender: tabId });
+            } else if (msg.type === "PONG") {
+              blockDuplicateTab();
+            }
+          };
+        }
+
+        const existingLock = localStorage.getItem(lockKey);
+        if (existingLock && (Date.now() - parseInt(existingLock, 10)) < 9000) {
+          blockDuplicateTab();
+        } else {
+          localStorage.setItem(lockKey, String(Date.now()));
+          setInterval(function () {
+            if (!duplicateWindow && !submitted) {
+              localStorage.setItem(lockKey, String(Date.now()));
+            }
+          }, 3000);
+          window.addEventListener("beforeunload", function () {
+            if (!duplicateWindow) {
+              localStorage.removeItem(lockKey);
+            }
+          });
+        }
+
+        // Block copy, cut, paste, contextmenu, dragstart
+        ["copy", "cut", "paste", "contextmenu", "dragstart"].forEach(function (evName) {
+          document.addEventListener(evName, function (e) {
+            e.preventDefault();
+            if (evName === "copy" || evName === "cut" || evName === "paste") {
+              reportViolation("Attempted to " + evName + " exam content");
+            }
+          });
+        });
+
+        // Block shortcuts
+        document.addEventListener("keydown", function (e) {
+          const key = (e.key || "").toLowerCase();
+          const ctrlCmd = e.ctrlKey || e.metaKey;
+          const blocked =
+            (ctrlCmd && ["c", "x", "v", "a", "p", "s", "u"].includes(key)) ||
+            (ctrlCmd && e.shiftKey && ["i", "j", "c"].includes(key)) ||
+            key === "f12" ||
+            key === "printscreen";
+
+          if (blocked) {
+            const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
+            if ((tag === "textarea" || tag === "input") && ctrlCmd && key === "a") {
+              return;
+            }
+            e.preventDefault();
+            reportViolation("Blocked shortcut (" + (ctrlCmd ? "Ctrl+" : "") + e.key + ")");
+          }
+        });
+
+        if (startBtn) {
+          startBtn.addEventListener("click", function () {
+            requestExamFullscreen();
+            if (lockModal) lockModal.style.display = "none";
+            examStarted = true;
+          });
+        }
+
+        if (resumeBtn) {
+          resumeBtn.addEventListener("click", function () {
+            requestExamFullscreen();
+            if (alertModal) alertModal.style.display = "none";
+          });
+        }
+
+        document.addEventListener("fullscreenchange", function () {
+          if (examStarted && !submitted && !document.fullscreenElement) {
+            reportViolation("Exited full-screen mode");
+          }
+        });
+
+        document.addEventListener("visibilitychange", function () {
+          if (examStarted && !submitted && document.hidden) {
+            reportViolation("Switched browser tab or minimized window");
+          }
+        });
+
+        window.addEventListener("blur", function () {
+          if (examStarted && !submitted) {
+            reportViolation("Lost focus from exam window");
+          }
+        });
+      })();
+    </script>
+  {% endif %}
+</div>
 
 <script>
   window.MathJax = {
