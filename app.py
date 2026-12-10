@@ -9,7 +9,7 @@ import tempfile
 import subprocess
 import contextlib
 from io import BytesIO, StringIO
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 from functools import wraps
 from flask import (
     Flask,
@@ -52,6 +52,9 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-this-in-production")
 
 ai_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+
+MAX_EXAM_VIOLATIONS = 3
+EXAM_GRACE_SECONDS = 15
 
 CLASS_LEVELS = [
     "FORM ONE",
@@ -205,6 +208,71 @@ def _strip_latex_for_pdf(text: str) -> str:
     return cleaned.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def parse_iso_date(val: str | None) -> date | None:
+    if not val:
+        return None
+    s = strip_null_bytes(str(val)).strip()[:10]
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def evaluate_exam_window_and_access(exam_row, access_row, today_d: date | None = None) -> dict:
+    """
+    Returns availability info for a student on an exam:
+      - is_out_of_date: True if today is outside [start_date, end_date]
+      - is_activated: True if teacher activated this exam for this student
+      - requested_activation: True if student already requested teacher activation
+      - can_start: True only if inside date window OR explicitly activated by teacher
+      - status_label: 'Available' | 'Out of Date' | 'Activated by Teacher'
+    """
+    if today_d is None:
+        today_d = datetime.now().date()
+
+    start_str = strip_null_bytes((exam_row["start_date"] if "start_date" in exam_row.keys() else "") or "").strip()
+    end_str = strip_null_bytes((exam_row["end_date"] if "end_date" in exam_row.keys() else "") or "").strip()
+
+    start_d = parse_iso_date(start_str)
+    end_d = parse_iso_date(end_str)
+
+    out_of_date = False
+    if start_d and today_d < start_d:
+        out_of_date = True
+    if end_d and today_d > end_d:
+        out_of_date = True
+
+    is_activated = bool(access_row and int(access_row["is_activated"] or 0) == 1)
+    requested_activation = bool(access_row and int(access_row["requested_activation"] or 0) == 1)
+
+    can_start = (not out_of_date) or is_activated
+
+    if is_activated and out_of_date:
+        status_label = "Activated by Teacher"
+    elif out_of_date:
+        status_label = "Out of Date"
+    else:
+        status_label = "Available"
+
+    return {
+        "start_date": start_str or "—",
+        "end_date": end_str or "—",
+        "is_out_of_date": out_of_date,
+        "is_activated": is_activated,
+        "requested_activation": requested_activation,
+        "can_start": can_start,
+        "status_label": status_label,
+    }
+
+
+def enforce_exam_time_limit(started_at_ts, duration_minutes) -> bool:
+    if not started_at_ts or not duration_minutes:
+        return True
+    elapsed = time.time() - int(started_at_ts)
+    allowed = (int(duration_minutes) * 60) + EXAM_GRACE_SECONDS
+    return elapsed <= allowed
+
+
 def get_db():
     if USE_POSTGRES:
         return psycopg2.connect(DATABASE_URL)
@@ -256,11 +324,25 @@ def init_live_tables(conn):
                     answers_json TEXT NOT NULL DEFAULT '{}',
                     answered_count INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'in_progress',
+                    violations_count INTEGER NOT NULL DEFAULT 0,
+                    violation_log TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
+                    UNIQUE(exam_id, student_id)
+                );
+                CREATE TABLE IF NOT EXISTS exam_access_requests (
+                    id SERIAL PRIMARY KEY,
+                    exam_id INTEGER NOT NULL REFERENCES exams(id),
+                    student_id INTEGER NOT NULL REFERENCES users(id),
+                    requested_activation INTEGER NOT NULL DEFAULT 0,
+                    is_activated INTEGER NOT NULL DEFAULT 0,
+                    requested_at TEXT DEFAULT '',
+                    activated_at TEXT DEFAULT '',
                     UNIQUE(exam_id, student_id)
                 );
             """)
             cur.execute("ALTER TABLE code_workspaces ADD COLUMN IF NOT EXISTS stdin_input TEXT NOT NULL DEFAULT ''")
+            cur.execute("ALTER TABLE live_exam_progress ADD COLUMN IF NOT EXISTS violations_count INTEGER NOT NULL DEFAULT 0")
+            cur.execute("ALTER TABLE live_exam_progress ADD COLUMN IF NOT EXISTS violation_log TEXT NOT NULL DEFAULT ''")
     else:
         cur = conn.cursor()
         cur.executescript("""
@@ -281,7 +363,21 @@ def init_live_tables(conn):
                 answers_json TEXT NOT NULL DEFAULT '{}',
                 answered_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'in_progress',
+                violations_count INTEGER NOT NULL DEFAULT 0,
+                violation_log TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL,
+                UNIQUE(exam_id, student_id),
+                FOREIGN KEY (exam_id) REFERENCES exams(id),
+                FOREIGN KEY (student_id) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS exam_access_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id INTEGER NOT NULL,
+                student_id INTEGER NOT NULL,
+                requested_activation INTEGER NOT NULL DEFAULT 0,
+                is_activated INTEGER NOT NULL DEFAULT 0,
+                requested_at TEXT DEFAULT '',
+                activated_at TEXT DEFAULT '',
                 UNIQUE(exam_id, student_id),
                 FOREIGN KEY (exam_id) REFERENCES exams(id),
                 FOREIGN KEY (student_id) REFERENCES users(id)
@@ -291,13 +387,20 @@ def init_live_tables(conn):
         if "stdin_input" not in cw_cols:
             cur.execute("ALTER TABLE code_workspaces ADD COLUMN stdin_input TEXT NOT NULL DEFAULT ''")
 
+        lep_cols = [row[1] for row in cur.execute("PRAGMA table_info(live_exam_progress)").fetchall()]
+        if "violations_count" not in lep_cols:
+            cur.execute("ALTER TABLE live_exam_progress ADD COLUMN violations_count INTEGER NOT NULL DEFAULT 0")
+        if "violation_log" not in lep_cols:
+            cur.execute("ALTER TABLE live_exam_progress ADD COLUMN violation_log TEXT NOT NULL DEFAULT ''")
+
 
 def init_db():
     conn = get_db()
     try:
+        today_iso = datetime.now().strftime("%Y-%m-%d")
         if USE_POSTGRES:
             with conn.cursor() as cur:
-                cur.execute("""
+                cur.execute(f"""
                     CREATE TABLE IF NOT EXISTS users (
                         id SERIAL PRIMARY KEY,
                         full_name TEXT NOT NULL,
@@ -318,6 +421,8 @@ def init_db():
                         duration_minutes INTEGER NOT NULL,
                         num_questions INTEGER NOT NULL,
                         distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
+                        start_date TEXT DEFAULT '{today_iso}',
+                        end_date TEXT DEFAULT '2099-12-31',
                         exam_prompt TEXT DEFAULT '',
                         source_notes TEXT NOT NULL,
                         shared_questions_json TEXT,
@@ -351,9 +456,11 @@ def init_db():
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS class_levels TEXT DEFAULT 'FORM SIX'")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plain_password TEXT DEFAULT ''")
                 cur.execute("ALTER TABLE exams ADD COLUMN IF NOT EXISTS exam_prompt TEXT DEFAULT ''")
+                cur.execute(f"ALTER TABLE exams ADD COLUMN IF NOT EXISTS start_date TEXT DEFAULT '{today_iso}'")
+                cur.execute("ALTER TABLE exams ADD COLUMN IF NOT EXISTS end_date TEXT DEFAULT '2099-12-31'")
         else:
             cur = conn.cursor()
-            cur.executescript("""
+            cur.executescript(f"""
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     full_name TEXT NOT NULL,
@@ -374,6 +481,8 @@ def init_db():
                     duration_minutes INTEGER NOT NULL,
                     num_questions INTEGER NOT NULL,
                     distribution_mode TEXT NOT NULL CHECK(distribution_mode IN ('same', 'different')),
+                    start_date TEXT DEFAULT '{today_iso}',
+                    end_date TEXT DEFAULT '2099-12-31',
                     exam_prompt TEXT DEFAULT '',
                     source_notes TEXT NOT NULL,
                     shared_questions_json TEXT,
@@ -420,6 +529,10 @@ def init_db():
             exam_cols = [row[1] for row in cur.execute("PRAGMA table_info(exams)").fetchall()]
             if "exam_prompt" not in exam_cols:
                 cur.execute("ALTER TABLE exams ADD COLUMN exam_prompt TEXT DEFAULT ''")
+            if "start_date" not in exam_cols:
+                cur.execute(f"ALTER TABLE exams ADD COLUMN start_date TEXT DEFAULT '{today_iso}'")
+            if "end_date" not in exam_cols:
+                cur.execute("ALTER TABLE exams ADD COLUMN end_date TEXT DEFAULT '2099-12-31'")
 
         init_live_tables(conn)
         conn.commit()
@@ -528,7 +641,8 @@ def generate_questions_with_ai(
         f"3. Whenever a question involves a diagram requested by the teacher, provide a clean inline <svg> "
         f"in `diagram_svg`; otherwise set `diagram_svg` to null.\n"
         f"4. Format math equations using LaTeX ($...$ or $$...$$).\n"
-        f"5. {variant_seed}\n\n"
+        f"5. Do NOT include any student's name inside question text or options.\n"
+        f"6. {variant_seed}\n\n"
         f"TEACHER NOTES / SOURCE MATERIAL:\n{trimmed_notes if trimmed_notes else 'Use standard syllabus knowledge and the teacher prompt above.'}"
     )
 
@@ -985,6 +1099,7 @@ def delete_exam(exam_id):
         execute_sql(conn, "DELETE FROM exam_sessions WHERE exam_id = ?", (exam_id,))
         execute_sql(conn, "DELETE FROM student_exam_variants WHERE exam_id = ?", (exam_id,))
         execute_sql(conn, "DELETE FROM live_exam_progress WHERE exam_id = ?", (exam_id,))
+        execute_sql(conn, "DELETE FROM exam_access_requests WHERE exam_id = ?", (exam_id,))
         execute_sql(conn, "DELETE FROM exams WHERE id = ? AND teacher_id = ?", (exam_id, session["user_id"]))
         conn.commit()
         flash(f"Exam '{exam['title']}' has been deleted.", "success")
@@ -1016,6 +1131,7 @@ def delete_student(student_id):
         execute_sql(conn, "DELETE FROM exam_sessions WHERE student_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM student_exam_variants WHERE student_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM live_exam_progress WHERE student_id = ?", (student_id,))
+        execute_sql(conn, "DELETE FROM exam_access_requests WHERE student_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM code_workspaces WHERE user_id = ?", (student_id,))
         execute_sql(conn, "DELETE FROM users WHERE id = ? AND role = 'student'", (student_id,))
         conn.commit()
@@ -1027,6 +1143,169 @@ def delete_student(student_id):
         conn.close()
 
     return redirect(url_for("teacher_dashboard"))
+
+
+@app.route("/teacher/activate-exam/<int:exam_id>/<int:student_id>", methods=["POST"])
+@login_required(role="teacher")
+def teacher_activate_exam_for_student(exam_id, student_id):
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        exam = query_one(
+            conn,
+            "SELECT id, title FROM exams WHERE id = ? AND teacher_id = ?",
+            (exam_id, session["user_id"]),
+        )
+        student = query_one(
+            conn,
+            "SELECT id, full_name FROM users WHERE id = ? AND role = 'student'",
+            (student_id,),
+        )
+        if not exam or not student:
+            flash("Exam or student not found.", "error")
+            return redirect(url_for("teacher_dashboard"))
+
+        now_str = datetime.now().strftime("%d %B, %Y %H:%M")
+        existing = query_one(
+            conn,
+            "SELECT id FROM exam_access_requests WHERE exam_id = ? AND student_id = ?",
+            (exam_id, student_id),
+        )
+        if existing:
+            execute_sql(
+                conn,
+                """UPDATE exam_access_requests
+                   SET is_activated = 1, activated_at = ?
+                   WHERE exam_id = ? AND student_id = ?""",
+                (now_str, exam_id, student_id),
+            )
+        else:
+            execute_sql(
+                conn,
+                """INSERT INTO exam_access_requests
+                   (exam_id, student_id, requested_activation, is_activated, requested_at, activated_at)
+                   VALUES (?, ?, 0, 1, '', ?)""",
+                (exam_id, student_id, now_str),
+            )
+        conn.commit()
+        flash(f"Exam '{exam['title']}' activated for {student['full_name']}.", "success")
+    finally:
+        conn.close()
+
+    return redirect(url_for("teacher_dashboard"))
+
+
+@app.route("/student/request-activation/<int:exam_id>", methods=["POST"])
+@login_required(role="student")
+def student_request_exam_activation(exam_id):
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        exam = query_one(conn, "SELECT id, title FROM exams WHERE id = ?", (exam_id,))
+        if not exam:
+            flash("Exam not found.", "error")
+            return redirect(url_for("student_dashboard"))
+
+        student_id = session["user_id"]
+        now_str = datetime.now().strftime("%d %B, %Y %H:%M")
+        existing = query_one(
+            conn,
+            "SELECT id, is_activated FROM exam_access_requests WHERE exam_id = ? AND student_id = ?",
+            (exam_id, student_id),
+        )
+        if existing and int(existing["is_activated"] or 0) == 1:
+            flash(f"Exam '{exam['title']}' is already activated for you.", "success")
+            return redirect(url_for("student_dashboard"))
+
+        if existing:
+            execute_sql(
+                conn,
+                """UPDATE exam_access_requests
+                   SET requested_activation = 1, requested_at = ?
+                   WHERE exam_id = ? AND student_id = ?""",
+                (now_str, exam_id, student_id),
+            )
+        else:
+            execute_sql(
+                conn,
+                """INSERT INTO exam_access_requests
+                   (exam_id, student_id, requested_activation, is_activated, requested_at, activated_at)
+                   VALUES (?, ?, 1, 0, ?, '')""",
+                (exam_id, student_id, now_str),
+            )
+        conn.commit()
+        flash(f"Activation request sent to your teacher for '{exam['title']}'.", "success")
+    finally:
+        conn.close()
+
+    return redirect(url_for("student_dashboard"))
+
+
+@app.route("/student/exam/<int:exam_id>/violation", methods=["POST"])
+@login_required(role="student")
+def log_exam_violation(exam_id):
+    data = request.get_json(silent=True) or {}
+    reason = strip_null_bytes(str(data.get("reason", "Tab switch or focus loss")))[:120]
+    student_id = session["user_id"]
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    stamp = datetime.now().strftime("%H:%M:%S")
+
+    conn = get_db()
+    try:
+        init_live_tables(conn)
+        already_sub = query_one(
+            conn,
+            "SELECT id FROM submissions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, student_id),
+        )
+        if already_sub:
+            return jsonify({
+                "status": "submitted",
+                "violations": MAX_EXAM_VIOLATIONS,
+                "max_violations": MAX_EXAM_VIOLATIONS,
+                "auto_submit": True,
+            })
+
+        row = query_one(
+            conn,
+            """SELECT violations_count, violation_log
+               FROM live_exam_progress
+               WHERE exam_id = ? AND student_id = ?""",
+            (exam_id, student_id),
+        )
+        prev_count = int(row["violations_count"]) if row and row["violations_count"] is not None else 0
+        prev_log = (row["violation_log"] or "") if row else ""
+
+        new_count = prev_count + 1
+        entry = f"[{stamp}] {reason}"
+        new_log = f"{prev_log}\n{entry}".strip()[-2000:]
+
+        if row:
+            execute_sql(
+                conn,
+                """UPDATE live_exam_progress
+                   SET violations_count = ?, violation_log = ?, updated_at = ?
+                   WHERE exam_id = ? AND student_id = ?""",
+                (new_count, new_log, now_str, exam_id, student_id),
+            )
+        else:
+            execute_sql(
+                conn,
+                """INSERT INTO live_exam_progress
+                   (exam_id, student_id, answers_json, answered_count, status, violations_count, violation_log, updated_at)
+                   VALUES (?, ?, '{}', 0, 'in_progress', ?, ?, ?)""",
+                (exam_id, student_id, new_count, new_log, now_str),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return jsonify({
+        "status": "logged",
+        "violations": new_count,
+        "max_violations": MAX_EXAM_VIOLATIONS,
+        "auto_submit": new_count >= MAX_EXAM_VIOLATIONS,
+    })
 
 
 @app.route("/teacher/exam/<int:exam_id>/export-pdf")
@@ -1220,13 +1499,15 @@ def export_section_excel(section):
 
     if section == "exams":
         ws.title = "Published Exams"
-        ws.append(["Title", "Subject", "Class Level", "Duration (mins)", "Questions", "Mode", "Created At"])
+        ws.append(["Title", "Subject", "Class Level", "Start Date", "End Date", "Duration (mins)", "Questions", "Mode", "Created At"])
         for e in exams:
             if matches_filters([e["title"], e["subject"], e["level"], e["distribution_mode"]], e["subject"], e["level"]):
                 ws.append([
                     strip_null_bytes(e["title"]),
                     strip_null_bytes(e["subject"]),
                     strip_null_bytes(e["level"]),
+                    strip_null_bytes(e["start_date"] or ""),
+                    strip_null_bytes(e["end_date"] or ""),
                     int(e["duration_minutes"]),
                     int(e["num_questions"]),
                     strip_null_bytes(e["distribution_mode"]),
@@ -1541,6 +1822,9 @@ def api_live_activity(exam_id):
             live = live_rows.get(sid)
             cw = code_rows.get(sid)
 
+            violations_count = int(live.get("violations_count") or 0) if live else 0
+            violation_log = (live.get("violation_log") or "") if live else ""
+
             if sub:
                 status = "Submitted"
                 answers_map = json.loads(strip_null_bytes(sub["answers_json"] or "{}"))
@@ -1570,6 +1854,8 @@ def api_live_activity(exam_id):
                 "answers": answers_map,
                 "score_text": score_text,
                 "updated_at": updated_at,
+                "violations_count": violations_count,
+                "violation_log": violation_log,
                 "code_language": cw["language"] if cw else "none",
                 "code_content": cw["code_content"] if cw else "",
                 "code_updated_at": cw["updated_at"] if cw else "",
@@ -1589,6 +1875,7 @@ def api_live_activity(exam_id):
 def teacher_dashboard():
     conn = get_db()
     try:
+        init_live_tables(conn)
         teacher_user = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
         raw_subjects = session.get("subject_or_class") or ""
         if teacher_user and teacher_user["subject_or_class"]:
@@ -1618,6 +1905,17 @@ def teacher_dashboard():
                 distribution_mode = request.form.get("distribution_mode", "same").strip().lower()
                 if distribution_mode not in ("same", "different"):
                     distribution_mode = "same"
+
+                today_iso = datetime.now().strftime("%Y-%m-%d")
+                start_date_str = strip_null_bytes(request.form.get("start_date", today_iso)).strip() or today_iso
+                end_date_str = strip_null_bytes(request.form.get("end_date", start_date_str)).strip() or start_date_str
+
+                parsed_start = parse_iso_date(start_date_str)
+                parsed_end = parse_iso_date(end_date_str)
+                if not parsed_start or not parsed_end:
+                    raise ValueError("Please provide valid Start Date and Ending Date.")
+                if parsed_end < parsed_start:
+                    raise ValueError("Ending Date cannot be earlier than Start Date.")
 
                 exam_prompt = strip_null_bytes(request.form.get("exam_prompt", "")).strip()
                 typed_notes = strip_null_bytes(request.form.get("source_notes", "")).strip()
@@ -1653,8 +1951,8 @@ def teacher_dashboard():
                     conn,
                     """INSERT INTO exams
                        (teacher_id, title, subject, level, duration_minutes, num_questions,
-                        distribution_mode, exam_prompt, source_notes, shared_questions_json, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        distribution_mode, start_date, end_date, exam_prompt, source_notes, shared_questions_json, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         session["user_id"],
                         title,
@@ -1663,6 +1961,8 @@ def teacher_dashboard():
                         duration_minutes,
                         num_questions,
                         distribution_mode,
+                        parsed_start.strftime("%Y-%m-%d"),
+                        parsed_end.strftime("%Y-%m-%d"),
                         exam_prompt,
                         combined_notes,
                         shared_json,
@@ -1670,7 +1970,7 @@ def teacher_dashboard():
                     ),
                 )
                 conn.commit()
-                flash(f"Exam '{title}' ({subject}) published for {level} students only!", "success")
+                flash(f"Exam '{title}' ({subject}) published for {level} ({parsed_start} to {parsed_end})!", "success")
             except Exception as exc:
                 conn.rollback()
                 flash(f"Error creating exam: {strip_null_bytes(str(exc))}", "error")
@@ -1716,8 +2016,14 @@ def teacher_dashboard():
         for sub in all_submissions:
             submitted_by_exam.setdefault(sub["exam_id"], set()).add(sub["student_id"])
 
+        access_rows = query_all(conn, "SELECT * FROM exam_access_requests")
+        access_map = {(r["exam_id"], r["student_id"]): dict(r) for r in access_rows}
+
+        today_d = datetime.now().date()
         exam_summaries = []
         non_attempted_rows = []
+        activation_rows = []
+
         for ex in exams:
             ex_level_norm = normalize_level(ex["level"])
             eligible_students = [
@@ -1733,6 +2039,8 @@ def teacher_dashboard():
                 "title": ex["title"],
                 "subject": ex["subject"],
                 "level": ex["level"],
+                "start_date": ex["start_date"] if "start_date" in ex.keys() else "—",
+                "end_date": ex["end_date"] if "end_date" in ex.keys() else "—",
                 "eligible_count": len(eligible_students),
                 "attempted_count": len(attempted_students),
                 "not_attempted_count": len(not_attempted_students),
@@ -1749,6 +2057,24 @@ def teacher_dashboard():
                     "student_email": st["email"],
                     "student_class": st["class_levels"],
                 })
+
+                acc = access_map.get((ex["id"], st["id"]))
+                win = evaluate_exam_window_and_access(ex, acc, today_d=today_d)
+                if win["is_out_of_date"] or win["requested_activation"] or win["is_activated"]:
+                    activation_rows.append({
+                        "exam_id": ex["id"],
+                        "exam_title": ex["title"],
+                        "subject": ex["subject"],
+                        "level": ex["level"],
+                        "start_date": win["start_date"],
+                        "end_date": win["end_date"],
+                        "student_id": st["id"],
+                        "student_name": st["full_name"],
+                        "student_class": st["class_levels"],
+                        "requested_activation": win["requested_activation"],
+                        "is_activated": win["is_activated"],
+                        "status_label": win["status_label"],
+                    })
     finally:
         conn.close()
 
@@ -1759,6 +2085,7 @@ def teacher_dashboard():
         students=students,
         exam_summaries=exam_summaries,
         non_attempted_rows=non_attempted_rows,
+        activation_rows=activation_rows,
         class_levels=available_levels,
         all_class_levels=CLASS_LEVELS,
         subjects=teacher_subjects,
@@ -1836,6 +2163,7 @@ def preview_exam(exam_id):
 def student_dashboard():
     conn = get_db()
     try:
+        init_live_tables(conn)
         student = query_one(conn, "SELECT class_levels, subject_or_class FROM users WHERE id = ?", (session["user_id"],))
         student_class_raw = ""
         if student:
@@ -1843,6 +2171,13 @@ def student_dashboard():
         if not student_class_raw:
             student_class_raw = session.get("class_levels", "")
         student_class_norm = normalize_level(student_class_raw)
+
+        access_rows = query_all(
+            conn,
+            "SELECT * FROM exam_access_requests WHERE student_id = ?",
+            (session["user_id"],),
+        )
+        access_by_exam = {r["exam_id"]: dict(r) for r in access_rows}
 
         all_exams = query_all(
             conn,
@@ -1854,6 +2189,7 @@ def student_dashboard():
                ORDER BY e.id DESC""",
             (session["user_id"],),
         )
+        today_d = datetime.now().date()
         level_exams = []
         for e in all_exams:
             if student_class_norm and normalize_level(e["level"]) == student_class_norm:
@@ -1862,6 +2198,8 @@ def student_dashboard():
                     row["my_percentage"] = calc_percentage(e["my_score"], e["my_total"])
                 else:
                     row["my_percentage"] = None
+                win = evaluate_exam_window_and_access(e, access_by_exam.get(e["id"]), today_d=today_d)
+                row.update(win)
                 level_exams.append(row)
 
         unattempted_exams = [e for e in level_exams if e["my_score"] is None]
@@ -1916,6 +2254,24 @@ def take_exam(exam_id):
             (exam_id, session["user_id"]),
         )
 
+        exam_sess = query_one(
+            conn,
+            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
+            (exam_id, session["user_id"]),
+        )
+
+        # If student hasn't started yet and hasn't submitted, enforce date window & teacher activation
+        if not existing_sub and not exam_sess:
+            acc = query_one(
+                conn,
+                "SELECT * FROM exam_access_requests WHERE exam_id = ? AND student_id = ?",
+                (exam_id, session["user_id"]),
+            )
+            win = evaluate_exam_window_and_access(exam, acc, today_d=datetime.now().date())
+            if not win["can_start"]:
+                flash("This exam is Out of Date. Please request activation from your teacher before starting.", "error")
+                return redirect(url_for("student_dashboard"))
+
         saved_prompt = exam["exam_prompt"] if "exam_prompt" in exam.keys() and exam["exam_prompt"] else ""
 
         if exam["distribution_mode"] == "same":
@@ -1930,8 +2286,8 @@ def take_exam(exam_id):
                 raw_questions = json.loads(strip_null_bytes(variant["questions_json"]))
             else:
                 seed_instruction = (
-                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']} "
-                    f"({session['full_name']}). Vary scenarios, numerical values, and phrasing so this paper "
+                    f"Generate a UNIQUE exam variant specifically for candidate ID #{session['user_id']}. "
+                    f"Vary scenarios, numerical values, and phrasing so this paper "
                     f"is distinct from other students' papers while testing the exact same syllabus concepts."
                 )
                 raw_questions = generate_questions_with_ai(
@@ -1960,12 +2316,6 @@ def take_exam(exam_id):
         now_ts = int(datetime.now(timezone.utc).timestamp())
         duration_seconds = int(exam["duration_minutes"]) * 60
 
-        exam_sess = query_one(
-            conn,
-            "SELECT started_at_ts FROM exam_sessions WHERE exam_id = ? AND student_id = ?",
-            (exam_id, session["user_id"]),
-        )
-
         if not existing_sub and not exam_sess:
             execute_sql(
                 conn,
@@ -1982,7 +2332,11 @@ def take_exam(exam_id):
         remaining_seconds = max(0, duration_seconds - (now_ts - started_at_ts))
 
         if request.method == "POST" and not existing_sub:
-            auto_submitted = request.form.get("auto_submitted") == "1" or (now_ts - started_at_ts) >= duration_seconds
+            auto_submitted = (
+                request.form.get("auto_submitted") == "1"
+                or (now_ts - started_at_ts) >= duration_seconds
+                or not enforce_exam_time_limit(started_at_ts, exam["duration_minutes"])
+            )
             score = 0
             gradable_count = 0
             student_answers = {}
@@ -2033,7 +2387,7 @@ def take_exam(exam_id):
                 (exam_id, session["user_id"]),
             )
             if auto_submitted:
-                flash(f"Time is up! Exam auto-submitted. You scored {score} out of {total_marks} ({pct}%).", "success")
+                flash(f"Exam submitted automatically. You scored {score} out of {total_marks} ({pct}%).", "success")
             else:
                 flash(f"Exam submitted! You scored {score} out of {total_marks} ({pct}%). Marks sent to your teacher.", "success")
     finally:
@@ -2048,10 +2402,13 @@ def take_exam(exam_id):
         today_date=datetime.now().strftime("%dth %B, %Y"),
     )
 
+
 @app.route("/site-icon")
 def site_icon():
     return send_from_directory("templates", "IMAGE.ico", mimetype="image/x-icon")
 
+
 if __name__ == "__main__":
     init_db()
-    app.run(debug=True)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=os.environ.get("FLASK_DEBUG", "0") == "1")
