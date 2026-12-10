@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card" style="max-width: 720px; margin: 0 auto;">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+    <h2 style="margin: 0;">Edit Profile ({{ role | title }})</h2>
+    {% if role == "teacher" %}
+      <a class="btn" href="{{ url_for('teacher_dashboard') }}" style="text-decoration: none; background: #475569;">Back to Dashboard</a>
+    {% else %}
+      <a class="btn" href="{{ url_for('student_dashboard') }}" style="text-decoration: none; background: #475569;">Back to Dashboard</a>
+    {% endif %}
+  </div>
+
+  <form method="POST" style="margin-top: 16px;">
+    <label for="full_name">Full Name</label>
+    <input type="text" id="full_name" name="full_name" value="{{ user.full_name }}" required />
+
+    <label for="email">Email Address</label>
+    <input type="email" id="email" name="email" value="{{ user.email }}" required />
+
+    <label for="school_campus">School / Campus</label>
+    <input type="text" id="school_campus" name="school_campus" value="{{ user.school_campus or 'FEZA GIRLS\'' }}" required />
+
+    {% if role == "teacher" %}
+      <label style="margin-top: 12px; display: block;"><strong>Teaching Subject(s)</strong></label>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px; margin-bottom: 12px;">
+        {% for subj in subjects %}
+          <label style="display: flex; align-items: center; gap: 6px; font-weight: normal; cursor: pointer;">
+            <input
+              type="checkbox"
+              name="teacher_subjects"
+              value="{{ subj }}"
+              style="width: auto; margin: 0;"
+              {% if subj in current_subjects %}checked{% endif %}
+            />
+            <span>{{ subj }}</span>
+          </label>
+        {% endfor %}
+      </div>
+
+      <label style="margin-top: 12px; display: block;"><strong>Class Level(s) Taught</strong></label>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px; margin-bottom: 12px;">
+        {% for lvl in class_levels %}
+          <label style="display: flex; align-items: center; gap: 6px; font-weight: normal; cursor: pointer;">
+            <input
+              type="checkbox"
+              name="teacher_levels"
+              value="{{ lvl }}"
+              style="width: auto; margin: 0;"
+              {% if lvl in current_levels %}checked{% endif %}
+            />
+            <span>{{ lvl }}</span>
+          </label>
+        {% endfor %}
+      </div>
+    {% else %}
+      <label for="student_class">Class Level</label>
+      <select id="student_class" name="student_class" required>
+        {% for lvl in class_levels %}
+          <option value="{{ lvl }}" {% if lvl == student_current_level %}selected{% endif %}>{{ lvl }}</option>
+        {% endfor %}
+      </select>
+    {% endif %}
+
+    <hr style="margin: 18px 0; border: none; border-top: 1px solid #e2e8f0;" />
+    <p style="margin: 0 0 8px 0; font-size: 0.9rem; color: #475569;">
+      <strong>Optional:</strong> Leave password fields blank to keep your current password.
+    </p>
+
+    <label for="new_password">New Password</label>
+    <input type="password" id="new_password" name="new_password" placeholder="Enter new password (optional)" />
+
+    <label for="confirm_password">Confirm New Password</label>
+    <input type="password" id="confirm_password" name="confirm_password" placeholder="Re-enter new password" />
+
+    <button type="submit" class="btn" style="margin-top: 14px;">Save Profile Changes</button>
+  </form>
+</div>
+{% endblock %}
