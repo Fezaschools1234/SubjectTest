@@ -219,14 +219,6 @@ def parse_iso_date(val: str | None) -> date | None:
 
 
 def evaluate_exam_window_and_access(exam_row, access_row, today_d: date | None = None) -> dict:
-    """
-    Returns availability info for a student on an exam:
-      - is_out_of_date: True if today is outside [start_date, end_date]
-      - is_activated: True if teacher activated this exam for this student
-      - requested_activation: True if student already requested teacher activation
-      - can_start: True only if inside date window OR explicitly activated by teacher
-      - status_label: 'Available' | 'Out of Date' | 'Activated by Teacher'
-    """
     if today_d is None:
         today_d = datetime.now().date()
 
@@ -1044,6 +1036,116 @@ def reset_password():
             conn.close()
 
     return render_template("auth.html", mode="reset_password", class_levels=CLASS_LEVELS, subjects=SUBJECT_CHOICES)
+
+
+@app.route("/profile", methods=["GET", "POST"])
+@login_required()
+def profile():
+    user_id = session["user_id"]
+    role = session.get("role", "student")
+
+    conn = get_db()
+    try:
+        user = query_one(conn, "SELECT * FROM users WHERE id = ?", (user_id,))
+        if not user:
+            flash("Account not found.", "error")
+            return redirect(url_for("logout"))
+
+        if request.method == "POST":
+            full_name = strip_null_bytes(request.form.get("full_name", "")).strip().upper()
+            email = strip_null_bytes(request.form.get("email", "")).strip().lower()
+            school_campus = strip_null_bytes(request.form.get("school_campus", "FEZA GIRLS'")).strip().upper()
+            new_password = strip_null_bytes(request.form.get("new_password", ""))
+            confirm_password = strip_null_bytes(request.form.get("confirm_password", ""))
+
+            if not full_name or not email:
+                flash("Full name and email address are required.", "error")
+                return redirect(url_for("profile"))
+
+            if new_password and new_password != confirm_password:
+                flash("New password and confirmation password do not match.", "error")
+                return redirect(url_for("profile"))
+
+            if role == "teacher":
+                selected_subjects = [normalize_subject(s) for s in request.form.getlist("teacher_subjects")]
+                valid_subjects = [s for s in selected_subjects if s in SUBJECT_CHOICES]
+                if not valid_subjects:
+                    flash("Please select at least one teaching subject.", "error")
+                    return redirect(url_for("profile"))
+                subject_value = ", ".join(valid_subjects)
+
+                selected_levels = [normalize_level(lvl) for lvl in request.form.getlist("teacher_levels")]
+                valid_levels = [lvl for lvl in selected_levels if lvl in CLASS_LEVELS]
+                if not valid_levels:
+                    flash("Please select at least one class level you teach.", "error")
+                    return redirect(url_for("profile"))
+                class_levels_value = ", ".join(valid_levels)
+            else:
+                subject_value = user["subject_or_class"] or "GENERAL STUDIES"
+                student_class = normalize_level(request.form.get("student_class", ""))
+                if student_class not in CLASS_LEVELS:
+                    flash("Please select a valid class level.", "error")
+                    return redirect(url_for("profile"))
+                class_levels_value = student_class
+
+            try:
+                if new_password:
+                    stored_plain = new_password if role == "student" else ""
+                    execute_sql(
+                        conn,
+                        """UPDATE users
+                           SET full_name = ?, email = ?, password_hash = ?, plain_password = ?,
+                               school_campus = ?, subject_or_class = ?, class_levels = ?
+                           WHERE id = ?""",
+                        (
+                            full_name,
+                            email,
+                            generate_password_hash(new_password),
+                            stored_plain,
+                            school_campus,
+                            subject_value,
+                            class_levels_value,
+                            user_id,
+                        ),
+                    )
+                else:
+                    execute_sql(
+                        conn,
+                        """UPDATE users
+                           SET full_name = ?, email = ?, school_campus = ?,
+                               subject_or_class = ?, class_levels = ?
+                           WHERE id = ?""",
+                        (full_name, email, school_campus, subject_value, class_levels_value, user_id),
+                    )
+
+                conn.commit()
+                session["full_name"] = full_name
+                session["school_campus"] = school_campus
+                session["subject_or_class"] = subject_value
+                session["class_levels"] = class_levels_value
+                flash("Profile updated successfully!", "success")
+                return redirect(url_for("profile"))
+            except DBIntegrityError:
+                conn.rollback()
+                flash("That email address is already used by another account.", "error")
+                return redirect(url_for("profile"))
+
+        current_subjects = parse_teacher_subjects(user["subject_or_class"] or "")
+        current_levels = parse_teacher_levels(user["class_levels"] or "")
+        student_current_level = normalize_level(user["class_levels"] or "")
+    finally:
+        conn.close()
+
+    return render_template(
+        "profile.html",
+        user=user,
+        role=role,
+        class_levels=CLASS_LEVELS,
+        subjects=SUBJECT_CHOICES,
+        current_subjects=current_subjects,
+        current_levels=current_levels,
+        student_current_level=student_current_level,
+    )
 
 
 @app.route("/teacher/reset-student-password", methods=["POST"])
@@ -2260,7 +2362,6 @@ def take_exam(exam_id):
             (exam_id, session["user_id"]),
         )
 
-        # If student hasn't started yet and hasn't submitted, enforce date window & teacher activation
         if not existing_sub and not exam_sess:
             acc = query_one(
                 conn,
