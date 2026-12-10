@@ -1,8 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="card">
-  <h2>Student Dashboard — {{ session.get("full_name") }}</h2>
-  <p>
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+    <h2 style="margin: 0;">Student Dashboard — {{ session.get("full_name") }}</h2>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
+      <a class="btn" href="{{ url_for('profile') }}" style="text-decoration: none; background: #0f294a;">Edit Profile</a>
+    </div>
+  </div>
+  <p style="margin-top: 8px;">
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
     <strong>Registered Class Level:</strong> {{ student_class or session.get("class_levels") }}
   </p>
