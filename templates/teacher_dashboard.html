@@ -163,7 +163,10 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
     <h2 style="margin: 0;">Teacher Dashboard — {{ session.get("full_name") }}</h2>
-    <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <a class="btn" href="{{ url_for('code_lab') }}" style="text-decoration: none;">Code Lab</a>
+      <a class="btn" href="{{ url_for('profile') }}" style="text-decoration: none; background: #0f294a;">Edit Profile</a>
+    </div>
   </div>
   <p style="margin-top: 8px;">
     <strong>School / Campus:</strong> {{ session.get("school_campus") }} |
